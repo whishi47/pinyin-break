@@ -502,3 +502,129 @@ def test_storage_addon_activates_base_and_pagination_and_transfer_online(tmp_pat
     assert web_rel["ok"] is True and web_rel["release"]["Version"] == "2.4.1"
 
 
+def test_zip_upload_sync_pause_logs_usage_presets_passwords_and_store(tmp_path: Path):
+    import zipfile
+
+    config = _make_config(tmp_path, storage_backend="local")
+    db, storage, web_app, device_app, _, _, _ = build_apps(config)
+    admin = web_app.test_client()
+    parent = web_app.test_client()
+    dev_client = device_app.test_client()
+
+    admin_csrf = _login(admin, "boss", "BossPassword123!")
+    gen = admin.post(
+        "/api/v1/admin/keys/generate",
+        json={"preset": "plus_yearly", "count": 1, "note": "全功能测试"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()
+    p_csrf = _register(parent, "full_parent", "OldPass123", license_code=gen["codes"][0])
+
+    # 1. ZIP bundle upload (2 videos + 1 csv + __MACOSX noise)
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("英语课/01_hello.mp4", b"MP4-ONE" * 100)
+        zf.writestr("英语课/02_world.mp4", b"MP4-TWO" * 100)
+        zf.writestr("英语课/words.csv", "题目,答案\napple,苹果\n".encode("utf-8"))
+        zf.writestr("__MACOSX/._hidden.mp4", b"NOISE")
+        zf.writestr("readme.txt", b"ignored")
+    zbuf.seek(0)
+    zres = parent.post(
+        "/api/v1/assets/upload-zip",
+        data={"csrf": p_csrf, "file": (zbuf, "英语全套.zip")},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()
+    assert zres["ok"] is True
+    assert len(zres["succeeded"]) == 3
+    assert len(zres["failed"]) == 0
+    assert zres["skipped_count"] >= 2
+
+    # 2. Pair device, sync usage stats, pause sync -> /library empty & /files 503 -> resume restores
+    pair = parent.post(
+        "/api/v1/devices/pair-code",
+        json={"device_name": "书房电脑"},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()
+    token = dev_client.post("/pair", data=pair["code"]).get_data(as_text=True)
+    with db.connection() as cur:
+        dev_id = cur.execute("SELECT id FROM devices WHERE token = %s", (token,)).fetchone()["id"]
+    first_sha = dev_client.get("/library", headers={"Authorization": f"Bearer {token}"}).get_json()["Assets"][0]["id"]
+
+    # Sync reports game time + lesson trigger
+    assert dev_client.post(
+        "/sync",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"Today": 600, "Round": 300, "Revision": 0, "Command": 0, "Lesson": "Typing", "Game": "game.exe", "Timing": "playing"},
+    ).status_code == 200
+    usage = parent.get(f"/api/v1/devices/{dev_id}/usage?days=7").get_json()
+    assert usage["ok"] is True and len(usage["items"]) == 7
+    assert usage["items"][-1]["game_seconds"] == 600 and usage["items"][-1]["lesson_count"] == 1
+
+    # Pause sync
+    p_pause = parent.post(
+        f"/api/v1/devices/{dev_id}/sync-pause",
+        json={"paused": True},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()
+    assert p_pause["ok"] is True and p_pause["sync_paused"] is True
+    assert dev_client.get("/library", headers={"Authorization": f"Bearer {token}"}).get_json()["Assets"] == []
+    assert dev_client.get(f"/files/{first_sha}", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+
+    # Resume sync
+    assert parent.post(
+        f"/api/v1/devices/{dev_id}/sync-pause",
+        json={"paused": False},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()["sync_paused"] is False
+    assert len(dev_client.get("/library", headers={"Authorization": f"Bearer {token}"}).get_json()["Assets"]) == 3
+    assert dev_client.get(f"/files/{first_sha}", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+    # 3. Plan presets save / list / delete
+    pre = parent.post(
+        "/api/v1/presets",
+        json={"name": "周末模式", "policy": {"mode": "Typing", "minutes": 45, "practice": 18, "subject": "Pinyin"}},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()
+    assert pre["ok"] is True
+    pre_list = parent.get("/api/v1/presets").get_json()["items"]
+    assert any(p["name"] == "周末模式" for p in pre_list)
+    assert parent.delete(f"/api/v1/presets/{pre['id']}", headers={"X-CSRF-Token": p_csrf}).get_json()["ok"] is True
+
+    # 4. Operation audit logs + billing history
+    logs = parent.get("/api/v1/logs?page=1&page_size=20").get_json()
+    assert logs["ok"] is True and logs["total"] >= 4
+    actions = {item["action"] for item in logs["items"]}
+    assert {"upload_zip", "sync_pause", "sync_resume", "preset_save"}.issubset(actions)
+
+    bh = parent.get("/api/v1/billing/history").get_json()
+    assert bh["ok"] is True and len(bh["items"]) == 1
+
+    # 5. Password change + admin password reset
+    assert parent.post(
+        "/api/v1/auth/password",
+        json={"old_password": "OldPass123", "new_password": "NewPass456", "confirm_password": "NewPass456"},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()["ok"] is True
+
+    with db.connection() as cur:
+        uid = cur.execute("SELECT id FROM users WHERE username = %s", ("full_parent",)).fetchone()["id"]
+    assert admin.post(
+        f"/api/v1/admin/users/{uid}/reset-password",
+        json={"new_password": "ResetPass789"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()["ok"] is True
+
+    fresh_client = web_app.test_client()
+    _login(fresh_client, "full_parent", "ResetPass789")
+
+    # 6. Admin commercial storefront & announcement settings
+    assert admin.post(
+        "/api/v1/admin/settings",
+        json={"announcement": "国庆特惠：进阶版立减 10 元", "price_pro": "¥39 / 年", "buy_url": "https://shop.example.com"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()["ok"] is True
+    me = fresh_client.get("/api/v1/me").get_json()
+    assert me["store"]["announcement"] == "国庆特惠：进阶版立减 10 元"
+    assert me["store"]["price_pro"] == "¥39 / 年"
+
+
+

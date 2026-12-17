@@ -6,6 +6,17 @@ export const authState = reactive({
   csrf: '',
   storageMode: 'local',
   user: null,
+  store: {
+    announcement: '',
+    buy_url: '',
+    contact_text: '',
+    buy_guide: '',
+    price_basic: '¥29.9 / 永久买断',
+    price_pro: '¥49 / 年',
+    price_plus: '¥99 / 年',
+    price_addon_2g: '¥19 / 年',
+    price_addon_5g: '¥39 / 年',
+  },
   meta: {
     subjects: [],
     modes: [],
@@ -21,6 +32,7 @@ function applyMe(data) {
   authState.csrf = data.csrf || authState.csrf
   authState.storageMode = data.storage_mode || 'local'
   authState.user = data.user || null
+  if (data.store) authState.store = { ...authState.store, ...data.store }
   if (data.meta) authState.meta = data.meta
 }
 
@@ -73,15 +85,15 @@ export async function apiRequest(url, options = {}) {
   return data
 }
 
-export function uploadAssetFile(file, displayName, onProgress) {
-  return new Promise((resolve, reject) => {
+export function createUploadTask(url, file, displayName, onProgress) {
+  const xhr = new XMLHttpRequest()
+  const promise = new Promise((resolve, reject) => {
     const fd = new FormData()
     fd.append('csrf', authState.csrf)
-    fd.append('name', displayName || file.name)
+    if (displayName) fd.append('name', displayName)
     fd.append('file', file, displayName || file.name)
 
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/v1/assets/upload', true)
+    xhr.open('POST', url, true)
     xhr.withCredentials = true
     xhr.setRequestHeader('X-CSRF-Token', authState.csrf)
     xhr.setRequestHeader('Accept', 'application/json')
@@ -103,7 +115,12 @@ export function uploadAssetFile(file, displayName, onProgress) {
         reject(new Error(`上传失败 (${xhr.status})`))
       }
     }
+    xhr.onabort = () => reject(new Error('UPLOAD_ABORTED'))
     xhr.onerror = () => reject(new Error('网络连接中断，上传失败'))
     xhr.send(fd)
   })
+  return {
+    promise,
+    abort: () => xhr.abort(),
+  }
 }

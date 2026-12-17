@@ -57,6 +57,7 @@ MYSQL_SCHEMA_STATEMENTS = [
         policy_revision INT NOT NULL DEFAULT 0,
         command_json TEXT NULL,
         command_seq INT NOT NULL DEFAULT 0,
+        sync_paused TINYINT(1) NOT NULL DEFAULT 0,
         last_seen_at DATETIME NULL,
         created_at DATETIME NOT NULL,
         INDEX idx_devices_user (user_id)
@@ -97,6 +98,46 @@ MYSQL_SCHEMA_STATEMENTS = [
         UNIQUE KEY uq_assets_user_sha (user_id, sha256),
         INDEX idx_assets_user (user_id),
         INDEX idx_assets_sha (sha256)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT NOT NULL,
+        device_id BIGINT NULL,
+        action VARCHAR(48) NOT NULL,
+        summary VARCHAR(255) NOT NULL,
+        detail_json TEXT NULL,
+        created_at DATETIME NOT NULL,
+        INDEX idx_audit_user_time (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_usage (
+        device_id BIGINT NOT NULL,
+        stat_date VARCHAR(10) NOT NULL,
+        game_seconds INT NOT NULL DEFAULT 0,
+        lesson_count INT NOT NULL DEFAULT 0,
+        last_lesson VARCHAR(16) NOT NULL DEFAULT 'None',
+        updated_at DATETIME NOT NULL,
+        PRIMARY KEY (device_id, stat_date)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS plan_presets (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT NOT NULL,
+        name VARCHAR(64) NOT NULL,
+        policy_json MEDIUMTEXT NOT NULL,
+        created_at DATETIME NOT NULL,
+        INDEX idx_presets_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key VARCHAR(64) PRIMARY KEY,
+        setting_value TEXT NOT NULL,
+        updated_at DATETIME NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
 ]
@@ -144,6 +185,7 @@ SQLITE_SCHEMA_STATEMENTS = [
         policy_revision INTEGER NOT NULL DEFAULT 0,
         command_json TEXT NULL,
         command_seq INTEGER NOT NULL DEFAULT 0,
+        sync_paused INTEGER NOT NULL DEFAULT 0,
         last_seen_at TEXT NULL,
         created_at TEXT NOT NULL
     )
@@ -179,6 +221,44 @@ SQLITE_SCHEMA_STATEMENTS = [
         size_bytes INTEGER NOT NULL,
         created_at TEXT NOT NULL,
         UNIQUE (user_id, sha256)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        device_id INTEGER NULL,
+        action TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        detail_json TEXT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_usage (
+        device_id INTEGER NOT NULL,
+        stat_date TEXT NOT NULL,
+        game_seconds INTEGER NOT NULL DEFAULT 0,
+        lesson_count INTEGER NOT NULL DEFAULT 0,
+        last_lesson TEXT NOT NULL DEFAULT 'None',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (device_id, stat_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS plan_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        policy_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key TEXT PRIMARY KEY,
+        setting_value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
     )
     """,
 ]
@@ -302,6 +382,22 @@ class Database:
         with self.transaction() as cur:
             for stmt in statements:
                 cur.execute(stmt)
+            # Safe idempotent migration for existing databases created before v2.5
+            if self.dialect == "sqlite":
+                cols = {r["name"] for r in cur.execute("PRAGMA table_info(devices)").fetchall()}
+                if "sync_paused" not in cols:
+                    cur.execute("ALTER TABLE devices ADD COLUMN sync_paused INTEGER NOT NULL DEFAULT 0")
+            else:
+                exists = cur.execute(
+                    """
+                    SELECT COUNT(*) AS c
+                      FROM information_schema.COLUMNS
+                     WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'devices' AND COLUMN_NAME = 'sync_paused'
+                    """,
+                    (self.config.mysql_database,),
+                ).fetchone()
+                if not exists or int(exists["c"] or 0) == 0:
+                    cur.execute("ALTER TABLE devices ADD COLUMN sync_paused TINYINT(1) NOT NULL DEFAULT 0")
 
     @contextmanager
     def transaction(self):

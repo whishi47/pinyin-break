@@ -85,3 +85,26 @@ def ensure_admin_account(db: Database, username: str, password: str) -> bool:
             (username, hash_password(password), utcnow()),
         )
         return True
+
+
+def change_user_password(db: Database, user_id: int, old_password: str, new_password: str) -> None:
+    if len(new_password or "") < 6 or len(new_password) > 128:
+        raise ValueError("新密码长度需在 6–128 位之间。")
+    with db.transaction() as cur:
+        user = cur.execute("SELECT id, password_hash FROM users WHERE id = %s FOR UPDATE", (user_id,)).fetchone()
+        if user is None:
+            raise ValueError("账号不存在。")
+        if not verify_password(user["password_hash"], old_password or ""):
+            raise ValueError("原密码不正确。")
+        cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_password), user_id))
+
+
+def admin_reset_password(db: Database, target_user_id: int, new_password: str) -> str:
+    if len(new_password or "") < 6 or len(new_password) > 128:
+        raise ValueError("新密码长度需在 6–128 位之间。")
+    with db.transaction() as cur:
+        user = cur.execute("SELECT id, username FROM users WHERE id = %s FOR UPDATE", (target_user_id,)).fetchone()
+        if user is None:
+            raise ValueError("用户不存在。")
+        cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_password), target_user_id))
+        return user["username"]

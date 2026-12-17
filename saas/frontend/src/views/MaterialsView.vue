@@ -16,6 +16,7 @@
           <el-progress :percentage="state.usage_pct" :status="state.usage_pct >= 90 ? 'exception' : ''" :stroke-width="10" :show-text="false" />
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <el-button size="small" type="primary" plain @click="$router.push('/billing')">扩容空间</el-button>
           <el-button size="small" tag="a" href="/templates/pinyin.csv">拼音 CSV 模板</el-button>
           <el-button size="small" tag="a" href="/templates/questions.csv">通用问答模板</el-button>
         </div>
@@ -25,17 +26,24 @@
     <el-card v-if="ent.active" shadow="never">
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
         <div>
-          <div style="font-weight: 600; margin-bottom: 4px;">批量上传 CSV 题库或 MP4 视频</div>
-          <el-text type="info" size="small">上传后孩子端自动拉取到本地缓存，空间不足可删除旧素材释放配额。</el-text>
+          <div style="font-weight: 600; margin-bottom: 4px;">上传 CSV 题库、MP4 视频或整套 ZIP 压缩包</div>
+          <el-text type="info" size="small">支持把全部课程视频打包成一个 .zip 压缩包一次上传，服务端自动解压、去重并保留子目录顺序。</el-text>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <input ref="fileInput" type="file" accept=".csv,.mp4" multiple hidden @change="onFilesPicked" />
           <input ref="folderInput" type="file" webkitdirectory multiple hidden @change="onFilesPicked" />
-          <el-button type="primary" :loading="uploading" @click="$refs.fileInput.click()">
-            <el-icon><Upload /></el-icon>选择文件上传
+          <input ref="zipInput" type="file" accept=".zip" hidden @change="onZipPicked" />
+          <el-button type="primary" :disabled="uploading" @click="$refs.fileInput.click()">
+            <el-icon><Upload /></el-icon>选择文件
           </el-button>
-          <el-button type="primary" plain :loading="uploading" @click="$refs.folderInput.click()">
-            <el-icon><FolderAdd /></el-icon>上传整个文件夹
+          <el-button type="primary" plain :disabled="uploading" @click="$refs.folderInput.click()">
+            <el-icon><FolderAdd /></el-icon>上传文件夹
+          </el-button>
+          <el-button type="success" plain :disabled="uploading" @click="$refs.zipInput.click()">
+            <el-icon><Box /></el-icon>上传 ZIP 压缩包
+          </el-button>
+          <el-button v-if="uploading" type="danger" @click="abortUpload">
+            <el-icon><CircleClose /></el-icon>中断上传
           </el-button>
         </div>
       </div>
@@ -94,20 +102,45 @@
         />
       </div>
     </el-card>
+
+    <!-- ZIP Import Report Dialog -->
+    <el-dialog v-model="zipReportDialog" title="ZIP 压缩包导入结果" width="min(560px, 94vw)">
+      <div v-if="zipReport">
+        <el-alert
+          :type="zipReport.failed.length ? 'warning' : 'success'"
+          :closable="false"
+          :title="`成功导入 ${zipReport.succeeded.length} 个，失败 ${zipReport.failed.length} 个，忽略非素材文件 ${zipReport.skipped_count} 个`"
+          style="margin-bottom: 12px;"
+        />
+        <div v-if="zipReport.failed.length">
+          <div style="font-weight: 600; margin-bottom: 6px; color: #dc2626;">未导入条目：</div>
+          <el-table :data="zipReport.failed" size="small" border max-height="240">
+            <el-table-column prop="name" label="文件名" min-width="180" show-overflow-tooltip />
+            <el-table-column prop="error" label="原因" min-width="200" />
+          </el-table>
+        </div>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="zipReportDialog = false">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { apiRequest, authState, refreshMe, uploadAssetFile } from '../api'
+import { apiRequest, authState, createUploadTask, refreshMe } from '../api'
 
 const loading = ref(false)
 const uploading = ref(false)
 const uploadPercent = ref(0)
 const uploadStatusText = ref('')
-const fileInput = ref(null)
-const folderInput = ref(null)
+const zipReportDialog = ref(false)
+const zipReport = ref(null)
+
+let activeAbort = null
+let cancelQueue = false
 
 const filters = reactive({ kind: 'all', keyword: '' })
 const pagination = reactive({ page: 1, pageSize: 10 })
@@ -120,6 +153,15 @@ const state = reactive({
 })
 
 const ent = computed(() => authState.user?.entitlement || { active: false, single_file_limit_text: '0 MB' })
+
+function abortUpload() {
+  cancelQueue = true
+  if (activeAbort) {
+    activeAbort()
+    activeAbort = null
+  }
+  ElMessage.warning('已中断上传任务')
+}
 
 async function loadAssets() {
   loading.value = true
@@ -158,27 +200,73 @@ async function onFilesPicked(evt) {
     return
   }
   uploading.value = true
+  cancelQueue = false
   let okCount = 0
   let lastErr = ''
   for (let i = 0; i < files.length; i++) {
+    if (cancelQueue) break
     const file = files[i]
     const name = file.webkitRelativePath || file.name
     uploadPercent.value = 0
     uploadStatusText.value = `正在上传 (${i + 1}/${files.length})：${name}`
+    const task = createUploadTask('/api/v1/assets/upload', file, name, (p) => {
+      uploadPercent.value = p
+    })
+    activeAbort = task.abort
     try {
-      await uploadAssetFile(file, name, (p) => {
-        uploadPercent.value = p
-      })
+      await task.promise
       okCount++
     } catch (err) {
+      if (err.message === 'UPLOAD_ABORTED') break
       lastErr = `${name}：${err.message}`
+    } finally {
+      activeAbort = null
     }
   }
   uploading.value = false
   if (okCount > 0) {
     ElMessage.success(`上传完成：成功 ${okCount} 个${lastErr ? '，部分失败：' + lastErr : ''}`)
-  } else {
+  } else if (!cancelQueue) {
     ElMessage.error(lastErr || '上传失败')
+  }
+  await refreshMe()
+  await loadAssets()
+}
+
+async function onZipPicked(evt) {
+  const file = evt.target.files?.[0]
+  evt.target.value = ''
+  if (!file) return
+  if (!/\.zip$/i.test(file.name)) {
+    ElMessage.warning('请选择 .zip 格式压缩包')
+    return
+  }
+  uploading.value = true
+  cancelQueue = false
+  uploadPercent.value = 0
+  uploadStatusText.value = `正在上传并解析压缩包：${file.name}（上传 100% 后服务端会自动解压校验）`
+  const task = createUploadTask('/api/v1/assets/upload-zip', file, file.name, (p) => {
+    uploadPercent.value = p
+    if (p >= 100) {
+      uploadStatusText.value = `压缩包已传完，服务端正在解压并写入素材库：${file.name}...`
+    }
+  })
+  activeAbort = task.abort
+  try {
+    const res = await task.promise
+    zipReport.value = res
+    if (res.failed?.length) {
+      zipReportDialog.value = true
+    } else {
+      ElMessage.success(res.message)
+    }
+  } catch (err) {
+    if (err.message !== 'UPLOAD_ABORTED') {
+      ElMessage.error(err.message)
+    }
+  } finally {
+    activeAbort = null
+    uploading.value = false
   }
   await refreshMe()
   await loadAssets()

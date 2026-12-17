@@ -5,7 +5,7 @@ import csv
 from datetime import datetime, timezone
 import json
 
-from flask import Flask, abort, g, jsonify, redirect, request, send_file
+from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file
 
 from .config import Config
 from .db import Database, utcnow
@@ -14,7 +14,10 @@ from .services import (
     begin_device_transfer,
     consume_pair_code,
     end_device_transfer,
+    is_device_sync_paused,
     mark_device_activity,
+    record_daily_usage,
+    set_sync_paused_cache,
     store_user_asset,
 )
 from .storage import StorageRouter
@@ -50,6 +53,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         if row is None or row.get("user_disabled"):
             abort(401)
         g.device = row
+        set_sync_paused_cache(row["id"], bool(row.get("sync_paused")))
         mark_device_activity(row["id"])
 
     @device.get("/health")
@@ -81,6 +85,8 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
 
     @device.get("/library")
     def library():
+        if g.device.get("sync_paused"):
+            return jsonify(Assets=[])
         user_id = g.device["user_id"]
         with db.connection() as cur:
             rows = cur.execute(
@@ -141,6 +147,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
                 "UPDATE devices SET status_json = %s, last_seen_at = %s WHERE id = %s",
                 (json.dumps(status, ensure_ascii=False), utcnow(), device_id),
             )
+            record_daily_usage(cur, device_id, int(status["Today"]), str(status["Lesson"]))
             fresh = cur.execute(
                 "SELECT policy_json, command_json FROM devices WHERE id = %s",
                 (device_id,),
@@ -177,13 +184,34 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
                 abort(404)
             return redirect(signed_url, code=302)
 
+        if g.device.get("sync_paused") or is_device_sync_paused(g.device["id"]):
+            abort(503)
+
         local_path = backend.get_local_path(row["storage_key"])
         if local_path is None or not local_path.is_file():
             abort(404)
         device_id = g.device["id"]
+        file_size = local_path.stat().st_size
         begin_device_transfer(device_id)
-        response = send_file(local_path, mimetype=mime, conditional=True)
-        response.call_on_close(lambda: end_device_transfer(device_id))
-        return response
+
+        def generate_abortable():
+            try:
+                with local_path.open("rb") as fh:
+                    while True:
+                        if is_device_sync_paused(device_id):
+                            # Parent requested immediate sync pause: terminate transfer cleanly
+                            break
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+            finally:
+                end_device_transfer(device_id)
+
+        return Response(
+            generate_abortable(),
+            mimetype=mime,
+            headers={"Content-Length": str(file_size), "Cache-Control": "no-store"},
+        )
 
     return device

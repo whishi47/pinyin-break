@@ -44,7 +44,7 @@ def main():
     web_server = Server((config.web_host, config.web_port), web_app, numthreads=8)
     device_server = Server((config.device_host, config.device_port), device_app, numthreads=8)
     device_server.ssl_adapter = BuiltinSSLAdapter(str(cert_path), str(key_path))
-    web_server.max_request_body_size = HARD_MAX_VIDEO_BYTES + 2 * 1024 * 1024
+    web_server.max_request_body_size = 2 * 1024 * 1024 * 1024 + 4 * 1024 * 1024
     device_server.max_request_body_size = HARD_MAX_VIDEO_BYTES + 2 * 1024 * 1024
 
     device_server.prepare()

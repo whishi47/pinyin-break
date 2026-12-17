@@ -5,6 +5,7 @@
         <el-tab-pane label="数据概览与批量制卡" name="overview" />
         <el-tab-pane label="卡密管理" name="keys" />
         <el-tab-pane label="用户与配额管理" name="users" />
+        <el-tab-pane label="商业配置与公告" name="settings" />
       </el-tabs>
 
       <!-- TAB 1: Overview + Generate Keys -->
@@ -152,9 +153,10 @@
               <el-tag :type="row.disabled ? 'danger' : 'success'" size="small">{{ row.disabled ? '已停用' : '正常' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="110" align="center" fixed="right">
+          <el-table-column label="操作" width="165" align="center" fixed="right">
             <template #default="{ row }">
               <el-button type="primary" link size="small" @click="openEditUser(row)">编辑权限</el-button>
+              <el-button type="warning" link size="small" @click="onResetUserPassword(row)">重置密码</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -171,6 +173,42 @@
             @current-change="loadUsers"
           />
         </div>
+      </template>
+
+      <!-- TAB 4: Commercial Storefront & Announcement Settings -->
+      <template v-if="activeTab === 'settings'">
+        <el-form :model="storeForm" label-position="top" v-loading="settingsLoading" style="max-width: 760px;">
+          <el-form-item label="顶部全局公告（留空则不显示，所有家长登录后可见）">
+            <el-input v-model="storeForm.announcement" placeholder="例如：新版孩子端 v2.4.1 已发布，支持一键检查更新！" clearable />
+          </el-form-item>
+          <el-form-item label="官方购卡链接（闲鱼 / 淘宝 / 发卡网 URL，留空则仅展示客服联系文案）">
+            <el-input v-model="storeForm.buy_url" placeholder="https://..." clearable />
+          </el-form-item>
+          <el-form-item label="客服微信 / 购买联系方式">
+            <el-input v-model="storeForm.contact_text" placeholder="例如：加客服微信 xxxxx 购卡秒发" />
+          </el-form-item>
+          <el-form-item label="购买与兑换引导步骤">
+            <el-input v-model="storeForm.buy_guide" type="textarea" :rows="3" />
+          </el-form-item>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="8">
+              <el-form-item label="基础版展示价"><el-input v-model="storeForm.price_basic" /></el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="8">
+              <el-form-item label="进阶版展示价"><el-input v-model="storeForm.price_pro" /></el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="8">
+              <el-form-item label="Plus 版展示价"><el-input v-model="storeForm.price_plus" /></el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12">
+              <el-form-item label="扩容 +2GB 展示价"><el-input v-model="storeForm.price_addon_2g" /></el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12">
+              <el-form-item label="扩容 +5GB 展示价"><el-input v-model="storeForm.price_addon_5g" /></el-form-item>
+            </el-col>
+          </el-row>
+          <el-button type="primary" :loading="savingSettings" @click="saveStoreSettings">保存商业配置与公告</el-button>
+        </el-form>
       </template>
     </el-card>
 
@@ -235,6 +273,20 @@ const usersLoading = ref(false)
 const userFilter = reactive({ keyword: '' })
 const userPage = reactive({ page: 1, pageSize: 10 })
 const usersState = reactive({ items: [], total: 0 })
+
+const settingsLoading = ref(false)
+const savingSettings = ref(false)
+const storeForm = reactive({
+  announcement: '',
+  buy_url: '',
+  contact_text: '',
+  buy_guide: '',
+  price_basic: '',
+  price_pro: '',
+  price_plus: '',
+  price_addon_2g: '',
+  price_addon_5g: '',
+})
 
 const editDialog = ref(false)
 const savingUser = ref(false)
@@ -391,10 +443,57 @@ async function saveUser() {
   }
 }
 
+async function onResetUserPassword(row) {
+  try {
+    const { value } = await ElMessageBox.prompt(`为用户「${row.username}」设置新密码（至少 6 位）：`, '重置用户密码', {
+      confirmButtonText: '确认重置',
+      cancelButtonText: '取消',
+      inputPattern: /^.{6,128}$/,
+      inputErrorMessage: '密码长度需在 6–128 位之间',
+    })
+    const res = await apiRequest(`/api/v1/admin/users/${row.id}/reset-password`, {
+      method: 'POST',
+      body: { new_password: value },
+    })
+    ElMessage.success(res.message)
+  } catch (err) {
+    if (err !== 'cancel') ElMessage.error(err.message || '重置失败')
+  }
+}
+
+async function loadStoreSettings() {
+  settingsLoading.value = true
+  try {
+    const res = await apiRequest('/api/v1/admin/settings')
+    Object.assign(storeForm, res.settings || {})
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+async function saveStoreSettings() {
+  savingSettings.value = true
+  try {
+    const res = await apiRequest('/api/v1/admin/settings', {
+      method: 'POST',
+      body: { ...storeForm },
+    })
+    authState.store = { ...authState.store, ...(res.settings || {}) }
+    ElMessage.success(res.message)
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    savingSettings.value = false
+  }
+}
+
 async function loadCurrentTab() {
   if (activeTab.value === 'overview') await loadOverview()
   else if (activeTab.value === 'keys') await loadKeys()
   else if (activeTab.value === 'users') await loadUsers()
+  else if (activeTab.value === 'settings') await loadStoreSettings()
 }
 
 onMounted(async () => {

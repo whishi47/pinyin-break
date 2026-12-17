@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import threading
 from typing import Any
+import zipfile
 
 from .db import Database, parse_dt, utcnow
 from .plans import Entitlement, effective_entitlement, format_bytes
@@ -18,6 +19,301 @@ from .validators import MODES, SUBJECTS, bounded, save_stream_to_temp
 _ACTIVITY_LOCK = threading.Lock()
 _ACTIVE_TRANSFERS: dict[int, int] = {}
 _LAST_ACTIVITY_TS: dict[int, float] = {}
+_SYNC_PAUSED_MAP: dict[int, bool] = {}
+
+MAX_ZIP_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB cap per ZIP bundle
+MAX_ZIP_FILES = 200
+
+DEFAULT_STORE_SETTINGS: dict[str, Any] = {
+    "announcement": "",
+    "buy_url": "",
+    "contact_text": "请联系客服微信或购买店铺获取激活/扩容卡密，付款后秒发卡密。",
+    "buy_guide": "1. 选择需要的套餐或扩容卡联系客服/店铺下单；\n2. 拿到 PB-XXXX-XXXX-XXXX 格式卡密；\n3. 回到本页下方输入卡密即可实时生效（高阶套餐与扩容卡均自动包含基础买断权限）。",
+    "price_basic": "¥29.9 / 永久买断",
+    "price_pro": "¥49 / 年",
+    "price_plus": "¥99 / 年",
+    "price_addon_2g": "¥19 / 年",
+    "price_addon_5g": "¥39 / 年",
+}
+
+
+def set_sync_paused_cache(device_id: int, paused: bool) -> None:
+    with _ACTIVITY_LOCK:
+        _SYNC_PAUSED_MAP[device_id] = bool(paused)
+
+
+def is_device_sync_paused(device_id: int) -> bool:
+    with _ACTIVITY_LOCK:
+        return _SYNC_PAUSED_MAP.get(device_id, False)
+
+
+def log_audit(
+    db: Database,
+    user_id: int,
+    action: str,
+    summary: str,
+    device_id: int | None = None,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    try:
+        with db.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO audit_logs (user_id, device_id, action, summary, detail_json, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    user_id,
+                    device_id,
+                    action[:48],
+                    summary[:255],
+                    json.dumps(detail, ensure_ascii=False) if detail else None,
+                    utcnow(),
+                ),
+            )
+    except Exception:
+        pass
+
+
+def record_daily_usage(cur, device_id: int, today_seconds: int, lesson: str) -> None:
+    china = timezone(timedelta(hours=8))
+    stat_date = datetime.now(china).strftime("%Y-%m-%d")
+    now = utcnow()
+    existing = cur.execute(
+        "SELECT game_seconds, lesson_count, last_lesson FROM daily_usage WHERE device_id = %s AND stat_date = %s",
+        (device_id, stat_date),
+    ).fetchone()
+    if existing is None:
+        initial_lessons = 1 if lesson in ("Typing", "Video", "Choice") else 0
+        cur.execute(
+            """
+            INSERT INTO daily_usage (device_id, stat_date, game_seconds, lesson_count, last_lesson, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (device_id, stat_date, max(0, today_seconds), initial_lessons, lesson, now),
+        )
+    else:
+        prev_seconds = int(existing["game_seconds"] or 0)
+        prev_lessons = int(existing["lesson_count"] or 0)
+        prev_last = existing["last_lesson"] or "None"
+        next_seconds = max(prev_seconds, max(0, today_seconds))
+        triggered = prev_last == "None" and lesson in ("Typing", "Video", "Choice")
+        next_lessons = prev_lessons + (1 if triggered else 0)
+        cur.execute(
+            """
+            UPDATE daily_usage
+               SET game_seconds = %s, lesson_count = %s, last_lesson = %s, updated_at = %s
+             WHERE device_id = %s AND stat_date = %s
+            """,
+            (next_seconds, next_lessons, lesson, now, device_id, stat_date),
+        )
+
+
+def get_device_usage_history(db: Database, device_id: int | None, days: int = 7) -> list[dict[str, Any]]:
+    days = min(30, max(1, days))
+    china = timezone(timedelta(hours=8))
+    today = datetime.now(china).date()
+    dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)]
+    by_date: dict[str, dict[str, Any]] = {}
+    if device_id:
+        with db.connection() as cur:
+            rows = cur.execute(
+                """
+                SELECT stat_date, game_seconds, lesson_count
+                  FROM daily_usage
+                 WHERE device_id = %s AND stat_date >= %s
+                 ORDER BY stat_date ASC
+                """,
+                (device_id, dates[0]),
+            ).fetchall()
+        by_date = {r["stat_date"]: r for r in rows}
+    result = []
+    for d in dates:
+        row = by_date.get(d)
+        sec = int(row["game_seconds"] or 0) if row else 0
+        lessons = int(row["lesson_count"] or 0) if row else 0
+        result.append(
+            {
+                "date": d,
+                "label": d[5:],
+                "game_seconds": sec,
+                "game_minutes": round(sec / 60, 1),
+                "lesson_count": lessons,
+            }
+        )
+    return result
+
+
+def get_store_settings(db: Database) -> dict[str, Any]:
+    merged = dict(DEFAULT_STORE_SETTINGS)
+    with db.connection() as cur:
+        row = cur.execute("SELECT setting_value FROM app_settings WHERE setting_key = %s", ("store",)).fetchone()
+    if row and row.get("setting_value"):
+        try:
+            saved = json.loads(row["setting_value"])
+            if isinstance(saved, dict):
+                for k in DEFAULT_STORE_SETTINGS:
+                    if k in saved and saved[k] is not None:
+                        merged[k] = str(saved[k])
+        except Exception:
+            pass
+    return merged
+
+
+def save_store_settings(db: Database, payload: dict[str, Any]) -> dict[str, Any]:
+    current = get_store_settings(db)
+    for k in DEFAULT_STORE_SETTINGS:
+        if k in payload and payload[k] is not None:
+            current[k] = str(payload[k]).strip()[:1000]
+    now = utcnow()
+    encoded = json.dumps(current, ensure_ascii=False)
+    with db.transaction() as cur:
+        existing = cur.execute("SELECT setting_key FROM app_settings WHERE setting_key = %s", ("store",)).fetchone()
+        if existing:
+            cur.execute(
+                "UPDATE app_settings SET setting_value = %s, updated_at = %s WHERE setting_key = %s",
+                (encoded, now, "store"),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (%s, %s, %s)",
+                ("store", encoded, now),
+            )
+    return current
+
+
+def _decode_zip_name(info: zipfile.ZipInfo) -> str:
+    raw = info.filename
+    if not (info.flag_bits & 0x800):
+        try:
+            raw_bytes = raw.encode("cp437")
+            try:
+                raw = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                raw = raw_bytes.decode("gb18030", errors="replace")
+        except Exception:
+            pass
+    return raw.replace("\\", "/").lstrip("/")
+
+
+def store_user_zip_bundle(
+    db: Database,
+    storage: StorageRouter,
+    user_id: int,
+    stream,
+    zip_filename: str,
+    temp_dir: Path,
+) -> dict[str, Any]:
+    with db.connection() as cur:
+        user = cur.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
+    if user is None or user.get("disabled"):
+        raise ValueError("账号不可用。")
+    ent = effective_entitlement(user)
+    if not ent.active:
+        raise ValueError("账号尚未激活，请先兑换卡密后再上传压缩包。")
+
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    zip_tmp = temp_dir / f"bundle-{secrets.token_hex(12)}.zip"
+    zip_size = 0
+    try:
+        with zip_tmp.open("xb") as dest:
+            while chunk := stream.read(1024 * 1024):
+                zip_size += len(chunk)
+                if zip_size > MAX_ZIP_UPLOAD_BYTES:
+                    raise ValueError("单个 ZIP 压缩包不能超过 2 GB。")
+                dest.write(chunk)
+        if zip_size == 0:
+            raise ValueError("压缩包是空的。")
+        if not zipfile.is_zipfile(zip_tmp):
+            raise ValueError("仅支持标准 ZIP 格式压缩包（.zip）。")
+
+        succeeded: list[dict[str, Any]] = []
+        failed: list[dict[str, str]] = []
+        skipped_count = 0
+        processed = 0
+
+        with zipfile.ZipFile(zip_tmp, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                rel_name = _decode_zip_name(info)
+                parts = [p for p in rel_name.split("/") if p]
+                if not parts or any(p in (".", "..") for p in parts):
+                    skipped_count += 1
+                    continue
+                if parts[0] == "__MACOSX" or any(p.startswith(".") for p in parts):
+                    skipped_count += 1
+                    continue
+                clean_rel = "/".join(parts)
+                ext = Path(clean_rel).suffix.lower()
+                if ext not in (".mp4", ".csv"):
+                    skipped_count += 1
+                    continue
+                processed += 1
+                if processed > MAX_ZIP_FILES:
+                    failed.append({"name": clean_rel, "error": f"单个压缩包最多导入 {MAX_ZIP_FILES} 个素材文件。"})
+                    break
+                if ext == ".mp4" and info.file_size > ent.single_file_limit_bytes:
+                    failed.append(
+                        {
+                            "name": clean_rel,
+                            "error": f"文件大小 {format_bytes(info.file_size)} 超过套餐单文件上限（{format_bytes(ent.single_file_limit_bytes)}）。",
+                        }
+                    )
+                    continue
+                try:
+                    with zf.open(info, "r") as entry_stream:
+                        saved = store_user_asset(
+                            db=db,
+                            storage=storage,
+                            user_id=user_id,
+                            stream=entry_stream,
+                            filename=clean_rel,
+                            temp_dir=temp_dir,
+                        )
+                    succeeded.append(
+                        {
+                            "id": saved["id"],
+                            "name": saved["name"],
+                            "kind": saved["kind"],
+                            "size_bytes": saved["size_bytes"],
+                            "size_text": format_bytes(saved["size_bytes"]),
+                        }
+                    )
+                except Exception as err:
+                    failed.append({"name": clean_rel, "error": str(err)})
+
+        if not succeeded and not failed:
+            raise ValueError("压缩包中没有找到可导入的 MP4 视频或 CSV 题库。")
+
+        return {
+            "zip_name": Path(zip_filename or "bundle.zip").name,
+            "succeeded": succeeded,
+            "failed": failed,
+            "skipped_count": skipped_count,
+        }
+    finally:
+        zip_tmp.unlink(missing_ok=True)
+
+
+def set_device_sync_paused(db: Database, user_id: int, device_id: int, paused: bool) -> bool:
+    with db.transaction() as cur:
+        dev = cur.execute(
+            "SELECT id, name FROM devices WHERE id = %s AND user_id = %s FOR UPDATE",
+            (device_id, user_id),
+        ).fetchone()
+        if dev is None:
+            raise ValueError("设备不存在。")
+        cur.execute("UPDATE devices SET sync_paused = %s WHERE id = %s", (1 if paused else 0, device_id))
+    set_sync_paused_cache(device_id, paused)
+    log_audit(
+        db,
+        user_id,
+        "sync_pause" if paused else "sync_resume",
+        f"{'暂停并中断' if paused else '恢复'}「{dev['name']}」的视频素材同步",
+        device_id=device_id,
+    )
+    return paused
 
 
 def mark_device_activity(device_id: int) -> None:
@@ -487,6 +783,7 @@ def build_device_snapshot(device_row: dict[str, Any] | None, asset_rows: list[di
     return {
         "device_id": device_id,
         "device_name": device_row["name"] if device_row else "",
+        "sync_paused": bool(device_row.get("sync_paused")) if device_row else False,
         "status": status,
         "latest": latest,
         "online": online,

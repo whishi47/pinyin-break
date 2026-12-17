@@ -19,10 +19,11 @@
             <el-progress :percentage="dash.usage_pct" :status="dash.usage_pct >= 90 ? 'exception' : ''" :stroke-width="10" :show-text="false" />
           </template>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <el-input v-model="redeemCode" placeholder="输入卡密激活 / 升级扩容" style="width: 220px;" clearable />
-          <el-button type="primary" :loading="redeeming" @click="onRedeem">
-            {{ ent.active ? '升级 / 扩容' : '立即激活' }}
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          <el-input v-if="!ent.active" v-model="redeemCode" placeholder="输入卡密立即激活" style="width: 210px;" clearable />
+          <el-button v-if="!ent.active" type="primary" :loading="redeeming" @click="onRedeem">立即激活</el-button>
+          <el-button type="primary" :plain="!ent.active" @click="$router.push('/billing')">
+            <el-icon><ShoppingCart /></el-icon>{{ ent.active ? '升级 / 扩容套餐' : '查看套餐价格' }}
           </el-button>
         </div>
       </div>
@@ -31,37 +32,15 @@
     <!-- Onboarding if not activated -->
     <el-card v-if="!ent.active" shadow="never">
       <template #header>
-        <div class="card-title"><el-icon><Ticket /></el-icon>请先输入卡密激活家庭控制台</div>
+        <div class="card-title"><el-icon><Ticket /></el-icon>请先激活家庭控制台</div>
       </template>
-      <el-alert type="info" :closable="false" style="margin-bottom: 16px;"
-        title="购买进阶版 / Plus 版 / 空间扩容卡均自动包含基础版永久买断权益，直接输入卡密一步激活即可。" />
-      <el-row :gutter="16">
-        <el-col :xs="24" :sm="8">
-          <el-card shadow="hover">
-            <h3 style="margin-top:0;">基础版（买断）</h3>
-            <p style="color:#409eff; font-weight:700;">永久有效</p>
-            <p style="font-size:13px; color:#606266;">500 MB 云存储 · 单文件 100 MB · 1 台电脑 · 全部内置题库与 AI 启蒙课程</p>
-          </el-card>
-        </el-col>
-        <el-col :xs="24" :sm="8">
-          <el-card shadow="hover">
-            <h3 style="margin-top:0;">进阶版（年卡）</h3>
-            <p style="color:#409eff; font-weight:700;">含基础永久 + 2 GB / 年</p>
-            <p style="font-size:13px; color:#606266;">2 GB 云存储 · 单文件 300 MB · 2 台电脑 · 到期自动保底基础版</p>
-          </el-card>
-        </el-col>
-        <el-col :xs="24" :sm="8">
-          <el-card shadow="hover">
-            <h3 style="margin-top:0;">Plus 版（年卡）</h3>
-            <p style="color:#409eff; font-weight:700;">含基础永久 + 10 GB / 年</p>
-            <p style="font-size:13px; color:#606266;">10 GB 云存储 · 单文件 512 MB · 3 台电脑 · 支持叠加扩容卡</p>
-          </el-card>
-        </el-col>
-      </el-row>
+      <el-alert type="info" :closable="false" style="margin-bottom: 14px;"
+        title="购买基础买断卡、进阶年卡、Plus 年卡或扩容卡均一步激活账号。点击右上角「查看套餐价格」可了解全部方案并兑换卡密。" />
+      <el-button type="primary" @click="$router.push('/billing')">前往套餐与兑换页 →</el-button>
     </el-card>
 
     <template v-else>
-      <!-- Device Selector & Live Status -->
+      <!-- Device Status & Controls -->
       <el-card shadow="never">
         <template #header>
           <div class="card-header">
@@ -72,16 +51,15 @@
               <span v-else class="card-title">
                 <el-icon><Monitor /></el-icon>{{ dash.device_name || '尚未绑定孩子电脑' }}
               </span>
-              <el-tag v-if="dash.transferring" type="primary" effect="dark">在线 · 正在同步视频素材</el-tag>
+              <el-tag v-if="dash.sync_paused" type="warning" effect="dark">素材同步已暂停</el-tag>
+              <el-tag v-else-if="dash.transferring" type="primary" effect="dark">在线 · 正在同步视频素材</el-tag>
               <el-tag v-else-if="dash.online" type="success" effect="dark">在线</el-tag>
               <el-tag v-else-if="dash.latest" type="info">离线</el-tag>
               <el-tag v-else type="warning">未连接</el-tag>
               <el-text type="info" size="small">{{ dash.latest ? '上次同步 ' + dash.latest : '安装孩子端后输入 8 位配对码即可连接' }}</el-text>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <el-button size="small" @click="loadDashboard(true)">
-                <el-icon><Refresh /></el-icon>刷新状态
-              </el-button>
+              <el-button size="small" @click="loadDashboard(true)"><el-icon><Refresh /></el-icon>刷新状态</el-button>
               <el-button size="small" type="primary" @click="openPairDialog">
                 <el-icon><Link /></el-icon>{{ dash.device_id ? '配对 / 管理设备' : '连接孩子电脑' }}
               </el-button>
@@ -90,22 +68,14 @@
         </template>
 
         <el-row :gutter="12" style="margin-bottom: 16px;">
-          <el-col :xs="12" :sm="6">
-            <el-statistic title="今日游戏用时" :value="fmtDuration(dash.status?.Today)" />
-          </el-col>
-          <el-col :xs="12" :sm="6">
-            <el-statistic title="本轮已用" :value="fmtDuration(dash.status?.Round)" />
-          </el-col>
-          <el-col :xs="12" :sm="6">
-            <el-statistic title="当前任务" :value="dash.online ? (lessonMap[dash.status?.Lesson] || '暂无任务') : '—'" />
-          </el-col>
-          <el-col :xs="12" :sm="6">
-            <el-statistic title="监测游戏程序" :value="dash.status?.Game || '等待连接'" />
-          </el-col>
+          <el-col :xs="12" :sm="6"><el-statistic title="今日游戏用时" :value="fmtDuration(dash.status?.Today)" /></el-col>
+          <el-col :xs="12" :sm="6"><el-statistic title="本轮已用" :value="fmtDuration(dash.status?.Round)" /></el-col>
+          <el-col :xs="12" :sm="6"><el-statistic title="当前任务" :value="dash.online ? (lessonMap[dash.status?.Lesson] || '暂无任务') : '—'" /></el-col>
+          <el-col :xs="12" :sm="6"><el-statistic title="监测游戏程序" :value="dash.status?.Game || '等待连接'" /></el-col>
         </el-row>
 
-        <el-alert v-if="dash.transferring" type="info" show-icon :closable="false" style="margin-bottom: 14px;"
-          title="孩子电脑正在后台把新上传的视频拉取到本地磁盘缓存（拉完后以后看本地不费流量），同步期间远程指令会在当前视频下完后自动执行。" />
+        <el-alert v-if="dash.transferring && !dash.sync_paused" type="info" show-icon :closable="false" style="margin-bottom: 14px;"
+          title="孩子电脑正在后台拉取视频素材到本地磁盘缓存；如果此时需要立刻释放带宽或优先响应远程指令，可点击下方「中断 / 暂停同步素材」。" />
 
         <div v-if="dash.device_id" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid #f0f2f5;">
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
@@ -115,28 +85,54 @@
             <el-button type="warning" plain :loading="sendingCmd === 'release'" @click="sendCommand('release')">
               <el-icon><Unlock /></el-icon>解除当前学习
             </el-button>
+            <el-button
+              :type="dash.sync_paused ? 'primary' : 'danger'"
+              plain
+              :loading="togglingSync"
+              @click="toggleSyncPause"
+            >
+              <el-icon><VideoPause v-if="!dash.sync_paused" /><RefreshRight v-else /></el-icon>
+              {{ dash.sync_paused ? '恢复视频素材同步' : '中断 / 暂停同步素材' }}
+            </el-button>
           </div>
           <el-text type="info" size="small">{{ dash.receipt }}</el-text>
         </div>
       </el-card>
 
-      <!-- Study Plan Settings -->
+      <!-- Study Plan Settings with Presets -->
       <el-card shadow="never">
         <template #header>
           <div class="card-header">
             <span class="card-title"><el-icon><EditPen /></el-icon>学习计划设置</span>
-            <div style="display: flex; align-items: center; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               <el-tag :type="planDirty ? 'warning' : (dash.sync === '已同步' ? 'success' : 'info')">
                 {{ planDirty ? '待发布' : dash.sync }}
               </el-tag>
-              <el-button type="primary" size="small" plain @click="$router.push('/materials')">去上传 / 管理素材</el-button>
+              <el-button v-if="dash.device_id" size="small" plain @click="onSavePreset">存为快捷预设</el-button>
+              <el-button type="primary" size="small" plain @click="$router.push('/materials')">上传 / 管理素材</el-button>
             </div>
           </div>
         </template>
 
+        <!-- Saved Presets Bar -->
+        <div v-if="dash.device_id && presets.length" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 12px; background: #f8fafc; border-radius: 8px;">
+          <el-text type="info" size="small">快捷预设（点击一键套用）：</el-text>
+          <el-tag
+            v-for="p in presets"
+            :key="p.id"
+            closable
+            effect="light"
+            style="cursor: pointer;"
+            @click="applyPreset(p)"
+            @close="deletePreset(p)"
+          >
+            {{ p.name }}
+          </el-tag>
+        </div>
+
         <el-empty v-if="!dash.device_id" description="请先点击上方「连接孩子电脑」完成配对，再发布学习计划" />
 
-        <el-form v-else :model="planForm" label-width="120px" label-position="top">
+        <el-form v-else :model="planForm" label-position="top">
           <el-form-item label="游戏时间到后执行">
             <el-radio-group v-model="planForm.mode" @change="planDirty = true">
               <el-radio-button value="Typing">答题练习</el-radio-button>
@@ -189,7 +185,7 @@
 
           <el-form-item v-if="needsVideo" label="视频章节（勾选参与播放，可上下调整顺序）">
             <div v-if="videoOrderList.length === 0" style="color: #909399; font-size: 13px;">
-              暂未上传 MP4 视频，请先前往「学习素材库」上传。
+              暂未上传 MP4 视频，请先前往「学习素材库」上传单个视频或 ZIP 压缩包。
             </div>
             <div v-else class="chapter-list-wrap">
               <div v-for="(v, idx) in videoOrderList" :key="v.sha256" class="chapter-row">
@@ -213,6 +209,57 @@
           </el-button>
         </el-form>
       </el-card>
+
+      <!-- Usage Stats + Recent Operation Logs -->
+      <el-row :gutter="16">
+        <el-col :xs="24" :lg="13" style="margin-bottom: 14px;">
+          <el-card shadow="never" style="height: 100%;">
+            <template #header>
+              <div class="card-header">
+                <span class="card-title"><el-icon><Histogram /></el-icon>游戏时长与学习统计</span>
+                <el-radio-group v-model="usageDays" size="small" @change="loadUsage">
+                  <el-radio-button :value="7">近 7 天</el-radio-button>
+                  <el-radio-button :value="30">近 30 天</el-radio-button>
+                </el-radio-group>
+              </div>
+            </template>
+            <div class="bar-chart">
+              <div v-for="d in usageHistory" :key="d.date" class="bar-col">
+                <el-tooltip :content="`${d.date}：游戏 ${d.game_minutes} 分钟 · 学习 ${d.lesson_count} 次`" placement="top">
+                  <div class="bar-track">
+                    <div class="bar-fill" :style="{ height: barHeight(d.game_minutes) }"></div>
+                  </div>
+                </el-tooltip>
+                <div class="bar-val">{{ d.game_minutes > 0 ? d.game_minutes + 'm' : '' }}</div>
+                <div class="bar-label">{{ d.label }}</div>
+              </div>
+            </div>
+          </el-card>
+        </el-col>
+
+        <el-col :xs="24" :lg="11" style="margin-bottom: 14px;">
+          <el-card shadow="never" style="height: 100%;">
+            <template #header>
+              <div class="card-header">
+                <span class="card-title"><el-icon><List /></el-icon>最近操作记录</span>
+                <el-button type="primary" link size="small" @click="$router.push('/logs')">查看全部 →</el-button>
+              </div>
+            </template>
+            <el-empty v-if="!dash.recent_logs.length" description="暂无操作记录" :image-size="60" />
+            <el-timeline v-else style="padding-left: 4px;">
+              <el-timeline-item
+                v-for="item in dash.recent_logs"
+                :key="item.id"
+                :timestamp="item.created_at"
+                placement="top"
+                size="normal"
+              >
+                <div style="font-size: 13px;">{{ item.summary }}</div>
+              </el-timeline-item>
+            </el-timeline>
+          </el-card>
+        </el-col>
+      </el-row>
     </template>
 
     <!-- Pair & Device Management Dialog -->
@@ -259,8 +306,12 @@ const redeeming = ref(false)
 const redeemCode = ref('')
 const publishing = ref(false)
 const sendingCmd = ref('')
+const togglingSync = ref(false)
 const selectedDeviceId = ref(null)
 const planDirty = ref(false)
+const usageDays = ref(7)
+const usageHistory = ref([])
+const presets = ref([])
 
 const pairDialog = ref(false)
 const pairDeviceName = ref('孩子的电脑')
@@ -277,6 +328,7 @@ const dash = reactive({
   devices: [],
   device_id: null,
   device_name: '',
+  sync_paused: false,
   online: false,
   transferring: false,
   latest: '',
@@ -288,6 +340,7 @@ const dash = reactive({
   quota_text: '0 MB',
   usage_pct: 0,
   assets: [],
+  recent_logs: [],
 })
 
 const planForm = reactive({
@@ -319,6 +372,12 @@ function fmtDuration(sec) {
   return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`
 }
 
+function barHeight(minutes) {
+  const maxVal = Math.max(30, ...usageHistory.value.map((d) => d.game_minutes || 0))
+  const pct = Math.min(100, Math.round(((minutes || 0) / maxVal) * 100))
+  return `${Math.max(minutes > 0 ? 8 : 2, pct)}%`
+}
+
 function hydratePlanFromPolicy(policy, assets) {
   const videos = assets.filter((a) => a.kind === 'video')
   videoOrderList.value = videos
@@ -341,6 +400,7 @@ async function loadDashboard(manual = false) {
     dash.devices = data.devices || []
     dash.device_id = data.device_id
     dash.device_name = data.device_name
+    dash.sync_paused = !!data.sync_paused
     if (data.device_id) selectedDeviceId.value = data.device_id
     dash.online = data.online
     dash.transferring = data.transferring
@@ -353,12 +413,121 @@ async function loadDashboard(manual = false) {
     dash.quota_text = data.quota_text
     dash.usage_pct = data.usage_pct
     dash.assets = data.assets || []
+    dash.recent_logs = data.recent_logs || []
+    if (usageDays.value === 7 && data.usage_history) {
+      usageHistory.value = data.usage_history
+    }
     hydratePlanFromPolicy(dash.policy, dash.assets)
     if (manual) ElMessage.success('已刷新最新设备状态')
   } catch (err) {
     if (manual) ElMessage.error(err.message)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadUsage() {
+  if (!dash.device_id) return
+  try {
+    const res = await apiRequest(`/api/v1/devices/${dash.device_id}/usage?days=${usageDays.value}`)
+    usageHistory.value = res.items || []
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+async function loadPresets() {
+  try {
+    const res = await apiRequest('/api/v1/presets')
+    presets.value = res.items || []
+  } catch {
+    // ignore
+  }
+}
+
+async function onSavePreset() {
+  try {
+    const { value } = await ElMessageBox.prompt('给这套学习计划起个名字（例如：平时模式、周末模式）', '保存快捷预设', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputPattern: /^.{1,32}$/,
+      inputErrorMessage: '请输入 1–32 个字符的预设名称',
+    })
+    const orderedVideos = videoOrderList.value
+      .map((v) => v.sha256)
+      .filter((sha) => planForm.video.includes(sha))
+    const res = await apiRequest('/api/v1/presets', {
+      method: 'POST',
+      body: {
+        name: value.trim(),
+        policy: {
+          mode: planForm.mode,
+          minutes: planForm.minutes,
+          practice: planForm.practice,
+          subject: planForm.subject,
+          bank: planForm.bank,
+          tasks: [...planForm.tasks],
+          video: orderedVideos,
+        },
+      },
+    })
+    ElMessage.success(res.message)
+    await loadPresets()
+    await loadDashboard(false)
+  } catch (err) {
+    if (err !== 'cancel') ElMessage.error(err.message || '保存失败')
+  }
+}
+
+function applyPreset(preset) {
+  const p = preset.policy || {}
+  planForm.mode = p.mode || 'Typing'
+  planForm.minutes = p.minutes || 30
+  planForm.practice = p.practice || 24
+  planForm.subject = p.subject || 'Pinyin'
+  planForm.bank = p.bank || ''
+  planForm.tasks = Array.isArray(p.tasks) ? [...p.tasks] : ['Pinyin', 'Video']
+  planForm.video = Array.isArray(p.video) ? [...p.video] : []
+  planDirty.value = true
+  ElMessage.success(`已套用预设「${preset.name}」，点击下方「发布学习计划」即可下发。`)
+}
+
+async function deletePreset(preset) {
+  try {
+    await apiRequest(`/api/v1/presets/${preset.id}`, { method: 'DELETE' })
+    ElMessage.success('已删除预设')
+    await loadPresets()
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+async function toggleSyncPause() {
+  if (!dash.device_id) return
+  const nextPaused = !dash.sync_paused
+  if (nextPaused) {
+    try {
+      await ElMessageBox.confirm(
+        '中断后将立即停止当前向孩子电脑传输的视频流，并暂停后台素材同步（远程指令和游戏计时不受影响）。确认暂停？',
+        '中断 / 暂停素材同步',
+        { type: 'warning', confirmButtonText: '确认中断', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
+  }
+  togglingSync.value = true
+  try {
+    const res = await apiRequest(`/api/v1/devices/${dash.device_id}/sync-pause`, {
+      method: 'POST',
+      body: { paused: nextPaused },
+    })
+    ElMessage.success(res.message)
+    await loadDashboard(false)
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    togglingSync.value = false
   }
 }
 
@@ -530,6 +699,7 @@ async function onDeleteDevice() {
 onMounted(async () => {
   await refreshMe()
   await loadDashboard(false)
+  await loadPresets()
   pollTimer = setInterval(() => {
     if (!document.hidden && ent.value.active) loadDashboard(false)
   }, 5000)
@@ -540,3 +710,49 @@ onBeforeUnmount(() => {
   clearInterval(pairCountdownTimer)
 })
 </script>
+
+<style scoped>
+.bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 185px;
+  padding: 12px 4px 4px;
+  overflow-x: auto;
+}
+.bar-col {
+  flex: 1 0 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+}
+.bar-track {
+  width: 100%;
+  max-width: 28px;
+  height: 130px;
+  background: #f1f5f9;
+  border-radius: 6px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.bar-fill {
+  width: 100%;
+  background: linear-gradient(180deg, #409eff, #1677ff);
+  border-radius: 6px 6px 0 0;
+  transition: height 0.3s;
+}
+.bar-val {
+  font-size: 11px;
+  color: #409eff;
+  height: 16px;
+  margin-top: 2px;
+}
+.bar-label {
+  font-size: 11px;
+  color: #64748b;
+  white-space: nowrap;
+}
+</style>

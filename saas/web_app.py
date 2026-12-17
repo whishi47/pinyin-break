@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 from datetime import timedelta
 from functools import wraps
+import json
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,14 @@ from flask import (
     url_for,
 )
 
-from .auth import authenticate_user, ensure_csrf_token, register_user, validate_csrf
+from .auth import (
+    admin_reset_password,
+    authenticate_user,
+    change_user_password,
+    ensure_csrf_token,
+    register_user,
+    validate_csrf,
+)
 from .config import Config, REPO_ROOT
 from .db import Database, utcnow
 from .plans import (
@@ -39,10 +47,16 @@ from .services import (
     build_device_snapshot,
     create_pair_code,
     delete_user_asset,
+    get_device_usage_history,
+    get_store_settings,
     get_user_used_bytes,
+    log_audit,
     publish_device_policy,
+    save_store_settings,
     send_device_command,
+    set_device_sync_paused,
     store_user_asset,
+    store_user_zip_bundle,
 )
 from .storage import StorageRouter
 from .validators import HARD_MAX_VIDEO_BYTES, MODES, SUBJECTS
@@ -81,7 +95,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
     )
     app.secret_key = config.secret_key
     app.config.update(
-        MAX_CONTENT_LENGTH=HARD_MAX_VIDEO_BYTES + 2 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=2 * 1024 * 1024 * 1024 + 4 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=config.cookie_secure,
@@ -217,11 +231,13 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         }
 
     def _serialize_user_me() -> dict[str, Any]:
+        store = get_store_settings(db)
         if g.user is None:
             return {
                 "authenticated": False,
                 "csrf": g.csrf_token,
                 "storage_mode": storage.active_name,
+                "store": store,
             }
         with db.connection() as cur:
             used_bytes = get_user_used_bytes(cur, g.user["id"])
@@ -231,6 +247,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             "authenticated": True,
             "csrf": g.csrf_token,
             "storage_mode": storage.active_name,
+            "store": store,
             "user": {
                 "id": g.user["id"],
                 "username": g.user["username"],
@@ -308,16 +325,62 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         session.clear()
         return jsonify(ok=True, message="已退出登录。")
 
+    @app.post("/api/v1/auth/password")
+    @login_required
+    def api_v1_change_password():
+        data = request.get_json(silent=True) or request.form
+        old_pw = data.get("old_password", "")
+        new_pw = data.get("new_password", "")
+        confirm = data.get("confirm_password", new_pw)
+        if new_pw != confirm:
+            return jsonify(ok=False, error="两次输入的新密码不一致。"), 400
+        try:
+            change_user_password(db, g.user["id"], old_pw, new_pw)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        log_audit(db, g.user["id"], "change_password", "修改了账号登录密码")
+        return jsonify(ok=True, message="密码已修改成功。")
+
     @app.post("/api/v1/redeem")
     @login_required
     def api_v1_redeem():
         data = request.get_json(silent=True) or request.form
+        code = data.get("code", "")
         try:
-            message, ent = redeem_license_key(db, g.user["id"], data.get("code", ""))
+            message, ent = redeem_license_key(db, g.user["id"], code)
             g.entitlement = ent
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
+        log_audit(db, g.user["id"], "redeem_key", f"兑换卡密：{message}")
         return jsonify(ok=True, message=message, **_serialize_user_me())
+
+    @app.get("/api/v1/billing/history")
+    @login_required
+    def api_v1_billing_history():
+        with db.connection() as cur:
+            rows = cur.execute(
+                """
+                SELECT id, code, key_type, quota_bytes, duration_days, used_at
+                  FROM license_keys
+                 WHERE used_by_user_id = %s
+                 ORDER BY used_at DESC, id DESC
+                 LIMIT 50
+                """,
+                (g.user["id"],),
+            ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "code": r["code"],
+                "key_type": r["key_type"],
+                "key_type_label": KEY_TYPE_LABELS.get(r["key_type"], r["key_type"]),
+                "quota_text": format_bytes(r["quota_bytes"]),
+                "duration_days": r["duration_days"],
+                "used_at": _format_dt(r["used_at"]),
+            }
+            for r in rows
+        ]
+        return jsonify(ok=True, items=items, store=get_store_settings(db))
 
     @app.get("/api/v1/dashboard")
     @login_required
@@ -345,11 +408,27 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             }
             for a in ctx["assets"]
         ]
+        usage_history = get_device_usage_history(db, ctx["device_id"], days=7)
+        with db.connection() as cur:
+            recent_log_rows = cur.execute(
+                "SELECT id, action, summary, created_at FROM audit_logs WHERE user_id = %s ORDER BY id DESC LIMIT 6",
+                (g.user["id"],),
+            ).fetchall()
+        recent_logs = [
+            {
+                "id": r["id"],
+                "action": r["action"],
+                "summary": r["summary"],
+                "created_at": _format_dt(r["created_at"]),
+            }
+            for r in recent_log_rows
+        ]
         return jsonify(
             ok=True,
             devices=devices_out,
             device_id=ctx["device_id"],
             device_name=ctx["device_name"],
+            sync_paused=ctx["sync_paused"],
             online=ctx["online"],
             transferring=ctx["transferring"],
             latest=ctx["latest"],
@@ -364,6 +443,8 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             quota_text=format_bytes(ctx["quota_bytes"]),
             usage_pct=ctx["usage_pct"],
             assets=assets_out,
+            usage_history=usage_history,
+            recent_logs=recent_logs,
         )
 
     @app.post("/api/v1/devices/pair-code")
@@ -377,6 +458,13 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             result = create_pair_code(db, g.user["id"], device_id=device_id, device_name=device_name)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
+        log_audit(
+            db,
+            g.user["id"],
+            "pair_code",
+            f"为「{device_name}」生成了 8 位配对码",
+            device_id=device_id,
+        )
         return jsonify(ok=True, **result)
 
     class _JsonFormAdapter:
@@ -401,6 +489,16 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             policy = publish_device_policy(db, storage, g.user["id"], device_id, form_like)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
+        mode_name = MODES.get(policy["Mode"], policy["Mode"])
+        subj_name = SUBJECTS.get(policy["Subject"], policy["Subject"])
+        log_audit(
+            db,
+            g.user["id"],
+            "publish_policy",
+            f"发布学习计划（第 {policy['Revision']} 版）：游戏 {policy['Minutes']} 分钟 → {mode_name} / {subj_name}",
+            device_id=device_id,
+            detail=policy,
+        )
         return jsonify(ok=True, message="学习计划已发布！孩子端联网后自动同步。", policy=policy)
 
     @app.post("/api/v1/devices/<int:device_id>/command")
@@ -413,7 +511,30 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
         label = "立即开始学习" if action == "start" else "解除当前学习"
+        log_audit(db, g.user["id"], "send_command", f"发送远程指令：{label}", device_id=device_id)
         return jsonify(ok=True, message=f"「{label}」指令已下发，孩子端两分钟内收到即执行。", command=cmd)
+
+    @app.post("/api/v1/devices/<int:device_id>/sync-pause")
+    @login_required
+    def api_v1_sync_pause(device_id: int):
+        data = request.get_json(silent=True) or request.form
+        paused = bool(data.get("paused"))
+        try:
+            set_device_sync_paused(db, g.user["id"], device_id, paused)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        msg = "已立即中断并暂停该设备的视频素材同步（远程指令与游戏计时不受影响）。" if paused else "已恢复该设备的素材自动同步。"
+        return jsonify(ok=True, message=msg, sync_paused=paused)
+
+    @app.get("/api/v1/devices/<int:device_id>/usage")
+    @login_required
+    def api_v1_device_usage(device_id: int):
+        days = request.args.get("days", type=int) or 7
+        with db.connection() as cur:
+            dev = cur.execute("SELECT id FROM devices WHERE id = %s AND user_id = %s", (device_id, g.user["id"])).fetchone()
+        if dev is None:
+            return jsonify(ok=False, error="设备不存在。"), 404
+        return jsonify(ok=True, items=get_device_usage_history(db, device_id, days=days))
 
     @app.post("/api/v1/devices/<int:device_id>/rename")
     @login_required
@@ -424,14 +545,100 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             return jsonify(ok=False, error="设备名称不能为空。"), 400
         with db.transaction() as cur:
             cur.execute("UPDATE devices SET name = %s WHERE id = %s AND user_id = %s", (name, device_id, g.user["id"]))
+        log_audit(db, g.user["id"], "device_rename", f"将孩子设备改名为「{name}」", device_id=device_id)
         return jsonify(ok=True, message="设备名称已更新。")
 
     @app.delete("/api/v1/devices/<int:device_id>")
     @login_required
     def api_v1_delete_device(device_id: int):
         with db.transaction() as cur:
+            dev = cur.execute("SELECT name FROM devices WHERE id = %s AND user_id = %s", (device_id, g.user["id"])).fetchone()
             cur.execute("DELETE FROM devices WHERE id = %s AND user_id = %s", (device_id, g.user["id"]))
+        if dev:
+            log_audit(db, g.user["id"], "device_unbind", f"解绑了孩子设备「{dev['name']}」", device_id=device_id)
         return jsonify(ok=True, message="设备已解绑。")
+
+    # ---------- Plan Presets ----------
+
+    @app.get("/api/v1/presets")
+    @login_required
+    def api_v1_presets():
+        with db.connection() as cur:
+            rows = cur.execute(
+                "SELECT id, name, policy_json, created_at FROM plan_presets WHERE user_id = %s ORDER BY id DESC LIMIT 20",
+                (g.user["id"],),
+            ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "policy": json.loads(r["policy_json"]),
+                "created_at": _format_dt(r["created_at"]),
+            }
+            for r in rows
+        ]
+        return jsonify(ok=True, items=items)
+
+    @app.post("/api/v1/presets")
+    @login_required
+    def api_v1_save_preset():
+        data = request.get_json(silent=True) or {}
+        name = (data.get("name") or "").strip()[:64]
+        policy = data.get("policy")
+        if not name:
+            return jsonify(ok=False, error="请输入预设名称（例如：平时模式、周末模式）。"), 400
+        if not isinstance(policy, dict):
+            return jsonify(ok=False, error="预设内容无效。"), 400
+        with db.transaction() as cur:
+            cnt = int(cur.execute("SELECT COUNT(*) AS c FROM plan_presets WHERE user_id = %s", (g.user["id"],)).fetchone()["c"])
+            if cnt >= 12:
+                return jsonify(ok=False, error="最多保存 12 套学习计划预设。"), 400
+            cur.execute(
+                "INSERT INTO plan_presets (user_id, name, policy_json, created_at) VALUES (%s, %s, %s, %s)",
+                (g.user["id"], name, json.dumps(policy, ensure_ascii=False), utcnow()),
+            )
+            preset_id = cur.lastrowid
+        log_audit(db, g.user["id"], "preset_save", f"保存学习计划预设「{name}」")
+        return jsonify(ok=True, message=f"已保存预设「{name}」。", id=preset_id)
+
+    @app.delete("/api/v1/presets/<int:preset_id>")
+    @login_required
+    def api_v1_delete_preset(preset_id: int):
+        with db.transaction() as cur:
+            cur.execute("DELETE FROM plan_presets WHERE id = %s AND user_id = %s", (preset_id, g.user["id"]))
+        return jsonify(ok=True, message="已删除预设。")
+
+    # ---------- Parent Operation Audit Logs ----------
+
+    @app.get("/api/v1/logs")
+    @login_required
+    def api_v1_logs():
+        page, page_size = _clamp_pagination()
+        action = request.args.get("action", "all")
+        where = ["user_id = %s"]
+        params: list[Any] = [g.user["id"]]
+        if action and action != "all":
+            where.append("action = %s")
+            params.append(action)
+        where_sql = " AND ".join(where)
+        offset = (page - 1) * page_size
+        with db.connection() as cur:
+            total = int(cur.execute(f"SELECT COUNT(*) AS c FROM audit_logs WHERE {where_sql}", params).fetchone()["c"])
+            rows = cur.execute(
+                f"SELECT id, device_id, action, summary, created_at FROM audit_logs WHERE {where_sql} ORDER BY id DESC LIMIT %s OFFSET %s",
+                [*params, page_size, offset],
+            ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "device_id": r["device_id"],
+                "action": r["action"],
+                "summary": r["summary"],
+                "created_at": _format_dt(r["created_at"]),
+            }
+            for r in rows
+        ]
+        return jsonify(ok=True, items=items, total=total, page=page, page_size=page_size)
 
     @app.get("/api/v1/assets")
     @login_required
@@ -505,6 +712,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         with db.connection() as cur:
             used_bytes = get_user_used_bytes(cur, g.user["id"])
         quota_bytes = g.entitlement.quota_bytes
+        log_audit(db, g.user["id"], "upload_asset", f"上传素材「{saved['name']}」({format_bytes(saved['size_bytes'])})")
         return jsonify(
             ok=True,
             message=f"「{saved['name']}」上传成功。",
@@ -522,6 +730,47 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             quota_text=format_bytes(quota_bytes),
         )
 
+    @app.post("/api/v1/assets/upload-zip")
+    @login_required
+    def api_v1_upload_zip():
+        uploaded = request.files.get("file")
+        if uploaded is None or not uploaded.filename:
+            return jsonify(ok=False, error="请选择 ZIP 压缩包文件。"), 400
+        if not uploaded.filename.lower().endswith(".zip"):
+            return jsonify(ok=False, error="仅支持 .zip 格式压缩包。"), 400
+        try:
+            result = store_user_zip_bundle(
+                db=db,
+                storage=storage,
+                user_id=g.user["id"],
+                stream=uploaded.stream,
+                zip_filename=uploaded.filename,
+                temp_dir=config.data_dir / "tmp",
+            )
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        with db.connection() as cur:
+            used_bytes = get_user_used_bytes(cur, g.user["id"])
+        quota_bytes = g.entitlement.quota_bytes
+        ok_n = len(result["succeeded"])
+        fail_n = len(result["failed"])
+        log_audit(
+            db,
+            g.user["id"],
+            "upload_zip",
+            f"导入压缩包「{result['zip_name']}」：成功 {ok_n} 项，失败 {fail_n} 项",
+        )
+        msg = f"压缩包解析完成：成功导入 {ok_n} 个素材" + (f"，{fail_n} 个失败" if fail_n else "")
+        return jsonify(
+            ok=True,
+            message=msg,
+            **result,
+            used_bytes=used_bytes,
+            used_text=format_bytes(used_bytes),
+            quota_bytes=quota_bytes,
+            quota_text=format_bytes(quota_bytes),
+        )
+
     @app.delete("/api/v1/assets/<int:asset_id>")
     @login_required
     def api_v1_delete_asset(asset_id: int):
@@ -529,6 +778,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             name = delete_user_asset(db, storage, g.user["id"], asset_id)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
+        log_audit(db, g.user["id"], "delete_asset", f"删除素材「{name}」并释放云存储空间")
         return jsonify(ok=True, message=f"已删除「{name}」，云存储空间已释放。")
 
     # ---------- Admin JSON API v1 ----------
@@ -741,6 +991,31 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
 
         return jsonify(ok=True, message="用户信息已更新。")
 
+    @app.post("/api/v1/admin/users/<int:target_id>/reset-password")
+    @admin_required
+    def api_v1_admin_reset_password(target_id: int):
+        data = request.get_json(silent=True) or request.form
+        new_pw = data.get("new_password", "")
+        try:
+            username = admin_reset_password(db, target_id, new_pw)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        log_audit(db, g.user["id"], "admin_reset_password", f"管理员重置了用户「{username}」的登录密码")
+        return jsonify(ok=True, message=f"已重置用户「{username}」的密码。")
+
+    @app.get("/api/v1/admin/settings")
+    @admin_required
+    def api_v1_admin_get_settings():
+        return jsonify(ok=True, settings=get_store_settings(db))
+
+    @app.post("/api/v1/admin/settings")
+    @admin_required
+    def api_v1_admin_save_settings():
+        data = request.get_json(silent=True) or {}
+        updated = save_store_settings(db, data)
+        log_audit(db, g.user["id"], "admin_settings", "更新了商业定价、购卡指引与系统公告配置")
+        return jsonify(ok=True, message="商业配置与系统公告已保存生效。", settings=updated)
+
     # ==========================================================
     # Public Downloads
     # ==========================================================
@@ -852,6 +1127,21 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             return redirect(url_for("login"))
         ctx = _load_parent_context(request.args.get("device", type=int))
         return render_template("materials.html", **ctx)
+
+    @app.get("/logs")
+    @app.get("/billing")
+    def spa_parent_pages():
+        if _has_spa():
+            return _serve_spa()
+        return redirect(url_for("dashboard"))
+
+    @app.get("/admin/settings")
+    def spa_admin_settings():
+        if _has_spa():
+            if g.user is not None and g.user.get("role") != "admin":
+                abort(403)
+            return _serve_spa()
+        return redirect(url_for("admin_index"))
 
     @app.post("/redeem")
     @login_required
