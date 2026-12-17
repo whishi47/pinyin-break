@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}素材库与空间管理 · 学习休息站{% endblock %}
+
+{% block content %}
+<section class="card plan-banner">
+  <div class="plan-main">
+    <h2>学习素材库</h2>
+    <div class="quota-box">
+      <div class="quota-head">
+        <span>已用云端存储</span>
+        <strong id="quotaSummary">{{ used_bytes | bytes }} / {{ quota_bytes | bytes }}</strong>
+      </div>
+      <div class="progress-track">
+        <div id="quotaBar" class="progress-fill {{ 'danger' if usage_pct >= 90 }}" style="width: {{ usage_pct }}%"></div>
+      </div>
+      <p class="muted small">
+        单文件上限 {{ entitlement.single_file_limit_bytes | bytes }} · 存储引擎：{{ '阿里云 OSS + CDN' if storage_mode == 'oss' else '云服务器本地磁盘' }}
+      </p>
+    </div>
+  </div>
+  <div class="head-actions">
+    <a href="{{ url_for('download_pinyin_template') }}" class="btn-ghost btn-sm">拼音 CSV 模板</a>
+    <a href="{{ url_for('download_questions_template') }}" class="btn-ghost btn-sm">通用问答模板</a>
+  </div>
+</section>
+
+{% if entitlement.active %}
+<section class="card">
+  <div class="upload-zone" id="uploadZone" data-csrf="{{ csrf }}" data-max-video="{{ entitlement.single_file_limit_bytes }}">
+    <input type="file" id="filePicker" accept=".csv,.mp4" multiple hidden>
+    <input type="file" id="folderPicker" webkitdirectory multiple hidden>
+    <p id="uploadStatus">选择 CSV 题库或 MP4 课程视频上传（空间不足可删除旧素材或升级扩容）</p>
+    <div class="action-row">
+      <button type="button" id="pickFilesBtn" class="btn-primary">选择文件上传</button>
+      <button type="button" id="pickFolderBtn" class="btn-secondary">上传整个文件夹</button>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="card">
+  <div class="card-head">
+    <h3>已上传素材（{{ assets|length }} 项）</h3>
+    <a href="{{ url_for('dashboard') }}" class="text-link">返回控制台 →</a>
+  </div>
+  {% if not assets %}
+    <p class="muted">还没有上传任何自定义素材。孩子端默认已内置 528 条拼音词库、数学、英语、通用问答与 15 课 AI 启蒙课程。</p>
+  {% else %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>类型</th>
+            <th>大小</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for asset in assets %}
+            <tr>
+              <td class="break-word">{{ asset.name }}</td>
+              <td><span class="badge">{{ '题库' if asset.kind == 'bank' else '视频' }}</span></td>
+              <td>{{ asset.size_bytes | bytes }}</td>
+              <td>
+                <form action="{{ url_for('remove_asset', asset_id=asset.id) }}" method="post" onsubmit="return confirm('确定删除「{{ asset.name }}」并释放空间？')">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <button type="submit" class="btn-danger btn-sm">删除</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

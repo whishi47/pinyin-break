@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ '登录' if mode == 'login' else '注册家长账号' }} · 学习休息站{% endblock %}
+
+{% block content %}
+<div class="auth-shell">
+  <section class="card auth-card">
+    <div class="auth-tabs">
+      <a href="{{ url_for('login') }}" class="{{ 'active' if mode == 'login' }}">家长登录</a>
+      <a href="{{ url_for('register') }}" class="{{ 'active' if mode == 'register' }}">注册账号</a>
+    </div>
+
+    {% if mode == 'login' %}
+      <h1>欢迎回来</h1>
+      <p class="muted">手机或电脑浏览器登录，随时控制孩子电脑学习与游戏时长。</p>
+      <form action="{{ url_for('login_submit') }}" method="post" class="stack">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="field">
+          <span>账号（手机号或用户名）</span>
+          <input name="username" type="text" autocomplete="username" required placeholder="输入账号">
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
+        </label>
+        <button type="submit" class="btn-primary btn-block">登录控制台</button>
+      </form>
+    {% else %}
+      <h1>创建家庭账号</h1>
+      <p class="muted">注册后输入购买的卡密即可永久激活基础版，绑定孩子电脑。</p>
+      <form action="{{ url_for('register_submit') }}" method="post" class="stack">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="field">
+          <span>账号（3–32 位字母、数字或手机号）</span>
+          <input name="username" type="text" autocomplete="username" required placeholder="例如 13800138000">
+        </label>
+        <label class="field">
+          <span>设置密码（至少 6 位）</span>
+          <input name="password" type="password" autocomplete="new-password" minlength="6" required placeholder="至少 6 位密码">
+        </label>
+        <label class="field">
+          <span>确认密码</span>
+          <input name="confirm" type="password" autocomplete="new-password" minlength="6" required placeholder="再次输入密码">
+        </label>
+        <label class="field">
+          <span>卡密（选填，也可登录后再填）</span>
+          <input name="license_code" type="text" placeholder="PB-XXXX-XXXX-XXXX">
+        </label>
+        <button type="submit" class="btn-primary btn-block">注册并进入</button>
+      </form>
+    {% endif %}
+
+    <div class="auth-foot">
+      <a href="{{ url_for('download_setup') }}" class="text-link">下载 Windows 孩子端安装包 →</a>
+    </div>
+  </section>
+</div>
+{% endblock %}

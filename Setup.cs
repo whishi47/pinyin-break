@@ -28,35 +28,56 @@ internal static class Setup
         Application.EnableVisualStyles();
         try
         {
+            bool silent = Array.Exists(arguments, a => string.Equals(a, "/silent", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase));
+            bool silentUninstall = Array.Exists(arguments, a => string.Equals(a, "/silent-uninstall", StringComparison.OrdinalIgnoreCase));
             if (arguments.Length == 2 && arguments[0] == "/cleanup")
             {
                 FinishCleanup(int.Parse(arguments[1]));
             }
+            else if (silentUninstall)
+            {
+                Uninstall(true);
+            }
             else if ((arguments.Length == 1 && arguments[0] == "/uninstall") ||
                 string.Equals(Application.ExecutablePath, Path.Combine(InstallDirectory, SetupName), StringComparison.OrdinalIgnoreCase))
             {
-                Uninstall();
+                Uninstall(false);
+            }
+            else if (silent)
+            {
+                Install(true);
             }
             else if (MessageBox.Show("将学习休息站安装到当前 Windows 账户？\n\n安装后会打开家长设置。",
                 Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                Install();
+                Install(false);
             }
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (Array.Exists(arguments, a => string.Equals(a, "/silent", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a, "/silent-uninstall", StringComparison.OrdinalIgnoreCase)))
+            {
+                Console.Error.WriteLine(error.Message);
+                Environment.ExitCode = 1;
+            }
+            else
+            {
+                MessageBox.Show(error.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 
-    private static void Install()
+    private static void Install(bool silent)
     {
         using (RegistryKey framework = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
         {
             int release = framework == null ? 0 : Convert.ToInt32(framework.GetValue("Release", 0));
             if (release < 461808) throw new InvalidOperationException("请先通过 Windows 更新安装 .NET Framework 4.7.2 或更高版本。");
         }
-        if (!CanReplaceApplication()) return;
+        if (!CanReplaceApplication(silent)) return;
         InstallFiles(InstallDirectory);
         string app = Path.Combine(InstallDirectory, ExeName);
         string uninstaller = Path.Combine(InstallDirectory, SetupName);
@@ -64,7 +85,7 @@ internal static class Setup
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             key.SetValue("DisplayName", Name);
-            key.SetValue("DisplayVersion", "2.3.0");
+            key.SetValue("DisplayVersion", "2.4.0");
             key.SetValue("InstallLocation", InstallDirectory);
             key.SetValue("DisplayIcon", app);
             key.SetValue("UninstallString", Quote(uninstaller) + " /uninstall");
@@ -167,7 +188,7 @@ internal static class Setup
         File.Delete(Path.Combine(Path.GetDirectoryName(Shortcut), "拼音休息站.lnk"));
     }
 
-    private static bool CanReplaceApplication()
+    private static bool CanReplaceApplication(bool silent)
     {
         string app = Path.Combine(InstallDirectory, ExeName);
         foreach (Process process in Process.GetProcessesByName(Product))
@@ -179,6 +200,16 @@ internal static class Setup
                 catch (System.ComponentModel.Win32Exception) { continue; }
                 catch (InvalidOperationException) { continue; }
                 if (!string.Equals(executable, app, StringComparison.OrdinalIgnoreCase)) continue;
+                if (silent)
+                {
+                    try
+                    {
+                        process.Kill();
+                        process.WaitForExit(5000);
+                    }
+                    catch (Exception) { }
+                    continue;
+                }
                 MessageBox.Show("请先通过任务栏通知区域的“退出”关闭学习休息站，再运行安装或卸载程序。", Name);
                 return false;
             }
@@ -186,10 +217,12 @@ internal static class Setup
         return true;
     }
 
-    private static void Uninstall()
+    private static void Uninstall(bool silent)
     {
-        if (MessageBox.Show("卸载学习休息站？家长设置和用时记录会保留。",
-            Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes || !CanReplaceApplication())
+        if (!silent && MessageBox.Show("卸载学习休息站？家长设置和用时记录会保留。",
+            Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        if (!CanReplaceApplication(silent))
             return;
         File.Delete(Path.Combine(InstallDirectory, ExeName));
         if (Directory.Exists(Path.GetDirectoryName(Shortcut))) {

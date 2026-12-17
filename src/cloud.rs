@@ -6,11 +6,16 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
     time::Duration,
 };
-use windows_sys::Win32::Security::Cryptography::*;
+use windows_sys::Win32::{
+    Security::Cryptography::*,
+    Storage::FileSystem::GetDiskFreeSpaceExW,
+};
+
+const DISK_RESERVE_BYTES: u64 = 300 * 1024 * 1024;
 
 pub const SERVER: &str = include_str!("../server-public.txt");
 fn digest(bytes: &[u8]) -> String {
@@ -102,6 +107,16 @@ fn request_stream(
     ensure!(response.parse(&head)?.is_complete(), "服务器响应不完整");
     match response.code {
         Some(200) => (),
+        Some(301 | 302 | 303 | 307 | 308) if path.starts_with("/files/") => {
+            let location = response
+                .headers
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case("Location"))
+                .context("缺少重定向地址")?
+                .value;
+            let url = std::str::from_utf8(location)?.trim();
+            return download_redirect_url(url, output, limit);
+        }
         Some(403) if path == "/pair" => {
             anyhow::bail!("配对码不正确或已失效，请使用后台最新生成的 8 位码")
         }
@@ -178,6 +193,165 @@ fn correct(path: &Path, id: &str) -> bool {
     let mut sha = Sha256::new();
     std::io::copy(&mut f, &mut sha).is_ok() && format!("{:x}", sha.finalize()) == id
 }
+fn parse_redirect_url(url: &str) -> Result<(bool, String, u16, String)> {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        anyhow::bail!("不支持的下载地址协议");
+    };
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    ensure!(!authority.is_empty(), "下载地址主机无效");
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h.to_string(), p.parse::<u16>()?)
+        }
+        _ => (authority.to_string(), if https { 443 } else { 80 }),
+    };
+    Ok((https, host, port, path_and_query.to_string()))
+}
+
+fn read_http_download(
+    mut stream: impl Read + Write,
+    host_header: &str,
+    path_and_query: &str,
+    mut output: impl Write,
+    limit: u64,
+) -> Result<()> {
+    write!(
+        stream,
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: PinyinBreak/2.3\r\nConnection: close\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let mut reader = BufReader::new(stream);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        ensure!(
+            reader.by_ref().take(16384).read_until(b'\n', &mut head)? > 0 && head.len() < 16384,
+            "云端存储响应无效"
+        );
+    }
+    let mut headers = [httparse::EMPTY_HEADER; 48];
+    let mut response = httparse::Response::new(&mut headers);
+    ensure!(response.parse(&head)?.is_complete(), "云端存储响应不完整");
+    ensure!(response.code == Some(200), "云端存储下载失败");
+    let expected_size = response
+        .headers
+        .iter()
+        .find(|x| x.name.eq_ignore_ascii_case("Content-Length"))
+        .and_then(|x| std::str::from_utf8(x.value).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(size) = expected_size {
+        ensure!(size > 0 && size <= limit, "云端素材大小无效");
+        ensure!(
+            std::io::copy(&mut reader.take(size), &mut output)? == size,
+            "云端素材下载不完整"
+        );
+    } else {
+        let copied = std::io::copy(&mut reader.take(limit + 1), &mut output)?;
+        ensure!(copied > 0 && copied <= limit, "云端素材大小超出限制");
+    }
+    Ok(())
+}
+
+fn download_redirect_url(url: &str, output: impl Write, limit: u64) -> Result<()> {
+    let (https, host, port, path_and_query) = parse_redirect_url(url)?;
+    let timeout = Duration::from_secs(20);
+    let addr = (host.as_str(), port)
+        .to_socket_addrs()?
+        .next()
+        .context("无法解析云端存储地址")?;
+    let tcp = TcpStream::connect_timeout(&addr, timeout).context("无法连接云端 OSS/CDN")?;
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    let default_port = if https { 443 } else { 80 };
+    let host_header = if port == default_port {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    if https {
+        let connector = native_tls::TlsConnector::builder()
+            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+            .build()?;
+        let stream = connector
+            .connect(&host, tcp)
+            .context("连接云端 OSS/CDN 安全通道失败")?;
+        read_http_download(stream, &host_header, &path_and_query, output, limit)
+    } else {
+        read_http_download(tcp, &host_header, &path_and_query, output, limit)
+    }
+}
+
+fn free_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_available = 0u64;
+    let mut total = 0u64;
+    let mut total_free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_available,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    if ok != 0 {
+        Some(free_available)
+    } else {
+        None
+    }
+}
+
+fn evict_unused_cache(dir: &Path, keep_ids: &[String], needed_bytes: u64) {
+    let target_free = needed_bytes.saturating_add(DISK_RESERVE_BYTES);
+    if free_disk_bytes(dir).is_some_and(|free| free >= target_free) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let path = e.path();
+            let ext = path.extension()?.to_str()?;
+            if ext != "mp4" && ext != "csv" {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?;
+            if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            if keep_ids.iter().any(|k| k == stem) {
+                return None;
+            }
+            let modified = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    candidates.sort_by_key(|(modified, _)| *modified);
+    for (_, path) in candidates {
+        let _ = fs::remove_file(&path);
+        if free_disk_bytes(dir).is_some_and(|free| free >= target_free) {
+            break;
+        }
+    }
+}
+
 fn asset(code: &str, dir: &Path, id: &str, ext: &str) -> Result<String> {
     ensure!(
         id.len() == 64 && id.bytes().all(|x| x.is_ascii_hexdigit()),
@@ -185,8 +359,9 @@ fn asset(code: &str, dir: &Path, id: &str, ext: &str) -> Result<String> {
     );
     let path = dir.join(format!("{id}.{ext}"));
     if !correct(&path, id) {
-        let tmp = path.with_extension("part");
         let limit = if ext == "csv" { 2 } else { 512 };
+        evict_unused_cache(dir, &[id.to_string()], if ext == "csv" { 2 * 1024 * 1024 } else { 64 * 1024 * 1024 });
+        let tmp = path.with_extension("part");
         let result = request(
             code,
             &format!("/files/{id}"),
@@ -404,6 +579,17 @@ pub fn exchange(
         }
     }
     let mut update = sync(code, payload, dir, revision, studying)?;
+    let mut keep_ids: Vec<String> = Vec::new();
+    if let Some(p) = &update.policy {
+        if !p.bank.is_empty() {
+            keep_ids.push(p.bank.clone());
+        }
+        for v in &p.videos {
+            if let Some(stem) = Path::new(v).file_stem().and_then(|s| s.to_str()) {
+                keep_ids.push(stem.to_string());
+            }
+        }
+    }
     for item in &mut catalog.assets {
         ensure!(
             item.id.len() == 64 && item.id.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -427,15 +613,23 @@ pub fn exchange(
         let ext = if item.kind == "video" { "mp4" } else { "csv" };
         let cached = dir.join(format!("{}.{ext}", item.id));
         let present = fs::metadata(&cached).is_ok_and(|m| m.len() == item.size);
-        item.file = if present {
-            cached.to_string_lossy().into_owned()
-        } else {
-            match asset(code, dir, &item.id, ext) {
-                Ok(file) => file,
-                Err(_) => {
-                    transfer_error = format!("{} 下载失败，将自动重试", item.name);
-                    String::new()
-                }
+        if present {
+            item.file = cached.to_string_lossy().into_owned();
+            continue;
+        }
+        // 本地磁盘优先：空间充足时提前把素材拖到本地硬盘永久复用；空间紧张时先淘汰未用缓存，仍不足则跳过非计划预下载，等需要时再按需拉取。
+        evict_unused_cache(dir, &keep_ids, item.size);
+        let low_disk = free_disk_bytes(dir)
+            .is_some_and(|free| free < item.size.saturating_add(DISK_RESERVE_BYTES));
+        if low_disk && !keep_ids.iter().any(|k| k == &item.id) {
+            item.file = String::new();
+            continue;
+        }
+        item.file = match asset(code, dir, &item.id, ext) {
+            Ok(file) => file,
+            Err(_) => {
+                transfer_error = format!("{} 下载失败，将自动重试", item.name);
+                String::new()
             }
         };
     }
@@ -443,4 +637,45 @@ pub fn exchange(
     update.uploaded = uploaded;
     update.transfer_error = transfer_error;
     Ok(update)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_oss_cdn_redirect_urls() {
+        let (https, host, port, pq) =
+            parse_redirect_url("https://cdn.example.com/blobs/abc123?auth_key=1-2-0-deadbeef").unwrap();
+        assert!(https);
+        assert_eq!(host, "cdn.example.com");
+        assert_eq!(port, 443);
+        assert_eq!(pq, "/blobs/abc123?auth_key=1-2-0-deadbeef");
+
+        let (https2, host2, port2, pq2) =
+            parse_redirect_url("http://127.0.0.1:9000/test.mp4").unwrap();
+        assert!(!https2);
+        assert_eq!(host2, "127.0.0.1");
+        assert_eq!(port2, 9000);
+        assert_eq!(pq2, "/test.mp4");
+    }
+
+    #[test]
+    fn evict_preserves_keep_ids_when_space_tight() {
+        let dir = std::env::temp_dir().join(format!("pb-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let keep_id = "a".repeat(64);
+        let drop_id = "b".repeat(64);
+        let keep_file = dir.join(format!("{keep_id}.mp4"));
+        let drop_file = dir.join(format!("{drop_id}.mp4"));
+        fs::write(&keep_file, b"keep").unwrap();
+        fs::write(&drop_file, b"drop").unwrap();
+
+        // Request an impossibly huge needed_bytes so eviction triggers deterministically.
+        evict_unused_cache(&dir, &[keep_id.clone()], u64::MAX / 2);
+        assert!(keep_file.is_file());
+        assert!(!drop_file.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

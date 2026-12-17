@@ -1,0 +1,16 @@
+[Unit]
+Description=Pinyin Break SaaS Parent Console & Device Sync Server
+Wants=network-online.target mysql.service
+After=network-online.target mysql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pinyin-break
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/pinyin-break-saas.env
+ExecStart=/opt/pinyin-break/.venv/bin/python -m saas.app
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}管理员后台 · 学习休息站{% endblock %}
+
+{% block content %}
+<div class="admin-head">
+  <div>
+    <h1>简易管理后台</h1>
+    <p class="muted small">与家长控制台同服务部署（路径 `/admin`），当前存储模式：<strong>{{ storage_mode | upper }}</strong></p>
+  </div>
+  <div class="device-tabs">
+    <a href="{{ url_for('admin_index') }}" class="tab-pill {{ 'active' if tab == 'overview' }}">生成卡密 & 概览</a>
+    <a href="{{ url_for('admin_keys') }}" class="tab-pill {{ 'active' if tab == 'keys' }}">全部卡密</a>
+    <a href="{{ url_for('admin_users') }}" class="tab-pill {{ 'active' if tab == 'users' }}">用户与配额</a>
+  </div>
+</div>
+
+{% if tab == 'overview' %}
+  <div class="metric-grid">
+    <div class="metric"><span>注册家长</span><strong>{{ stats.users_total }}</strong></div>
+    <div class="metric"><span>已激活家庭</span><strong>{{ stats.users_active }}</strong></div>
+    <div class="metric"><span>绑定孩子电脑</span><strong>{{ stats.devices_total }}</strong></div>
+    <div class="metric"><span>未使用卡密</span><strong>{{ stats.keys_unused }}</strong></div>
+    <div class="metric"><span>去重后物理存储</span><strong>{{ stats.physical_bytes | bytes }}</strong></div>
+    <div class="metric"><span>逻辑总占用</span><strong>{{ stats.logical_bytes | bytes }}</strong></div>
+  </div>
+
+  <section class="card">
+    <h2>批量生成卡密</h2>
+    <form action="{{ url_for('admin_generate_keys') }}" method="post" class="admin-gen-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field">
+        <span>卡密套餐类型</span>
+        <select name="preset">
+          {% for pid, preset in key_presets.items() %}
+            <option value="{{ pid }}">{{ preset.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>生成数量（1–100）</span>
+        <input name="count" type="number" min="1" max="100" value="5" required>
+      </label>
+      <label class="field">
+        <span>备注（例如 闲鱼/淘宝/自用）</span>
+        <input name="note" type="text" placeholder="选填批次备注">
+      </label>
+      <button type="submit" class="btn-primary">立即生成卡密</button>
+    </form>
+
+    {% if generated %}
+      <div class="generated-box">
+        <div class="card-head">
+          <strong>本次新生成的 {{ generated|length }} 张卡密</strong>
+          <button type="button" class="btn-secondary btn-sm" id="copyKeysBtn">一键复制全部</button>
+        </div>
+        <textarea id="generatedKeysText" readonly rows="{{ [generated|length, 8] | min }}">{{ generated | join('\n') }}</textarea>
+      </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h3>最近生成的卡密</h3>
+      <a href="{{ url_for('admin_keys') }}" class="text-link">查看全部 →</a>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>卡密</th><th>类型</th><th>状态</th><th>兑换人</th><th>备注</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for k in keys %}
+            <tr>
+              <td><code>{{ k.code }}</code></td>
+              <td>{{ key_type_labels.get(k.key_type, k.key_type) }} {% if k.key_type == 'storage_addon' %}(+{{ k.quota_bytes | bytes }}){% endif %}</td>
+              <td><span class="badge {{ 'badge-ok' if k.status == 'unused' else ('badge-warn' if k.status == 'revoked' else '') }}">{{ {'unused':'未使用','used':'已兑换','revoked':'已作废'}.get(k.status, k.status) }}</span></td>
+              <td>{{ k.used_by_username or '—' }}</td>
+              <td>{{ k.note or '—' }}</td>
+              <td>
+                {% if k.status == 'unused' %}
+                  <form action="{{ url_for('admin_revoke_key', key_id=k.id) }}" method="post" onsubmit="return confirm('确定作废卡密 {{ k.code }}？')">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <button type="submit" class="btn-danger btn-sm">作废</button>
+                  </form>
+                {% else %}—{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+{% elif tab == 'keys' %}
+  <section class="card">
+    <div class="card-head">
+      <h2>卡密列表</h2>
+      <div class="head-actions">
+        {% for val, label in [('all','全部'),('unused','未使用'),('used','已兑换'),('revoked','已作废')] %}
+          <a href="{{ url_for('admin_keys', status=val) }}" class="tab-pill {{ 'active' if status_filter == val }}">{{ label }}</a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>卡密</th><th>类型</th><th>空间/天数</th><th>状态</th><th>兑换账号</th><th>备注</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for k in keys %}
+            <tr>
+              <td><code>{{ k.code }}</code></td>
+              <td>{{ key_type_labels.get(k.key_type, k.key_type) }}</td>
+              <td>{{ k.quota_bytes | bytes }} / {{ '永久' if k.duration_days == 0 else (k.duration_days ~ '天') }}</td>
+              <td><span class="badge {{ 'badge-ok' if k.status == 'unused' else ('badge-warn' if k.status == 'revoked' else '') }}">{{ {'unused':'未使用','used':'已兑换','revoked':'已作废'}.get(k.status, k.status) }}</span></td>
+              <td>{{ k.used_by_username or '—' }}</td>
+              <td>{{ k.note or '—' }}</td>
+              <td>
+                {% if k.status == 'unused' %}
+                  <form action="{{ url_for('admin_revoke_key', key_id=k.id) }}" method="post">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <button type="submit" class="btn-danger btn-sm">作废</button>
+                  </form>
+                {% else %}—{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+{% elif tab == 'users' %}
+  <section class="card">
+    <h2>用户与存储配额管理</h2>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>ID</th><th>账号</th><th>档位</th><th>存储已用 / 配额</th><th>设备</th><th>状态</th><th>管理操作</th></tr></thead>
+        <tbody>
+          {% for u in users %}
+            <tr>
+              <td>{{ u.id }}</td>
+              <td>{{ u.username }} {% if u.role == 'admin' %}<span class="badge badge-ok">管理员</span>{% endif %}</td>
+              <td>{{ u.entitlement.tier_label }}</td>
+              <td>{{ u.used_bytes | bytes }} / {{ u.entitlement.quota_bytes | bytes }}</td>
+              <td>{{ u.device_count }} / {{ u.entitlement.max_devices }}</td>
+              <td><span class="badge {{ 'badge-warn' if u.disabled else 'badge-ok' }}">{{ '已停用' if u.disabled else '正常' }}</span></td>
+              <td>
+                <div class="admin-user-ops">
+                  {% if not u.base_lifetime %}
+                    <form action="{{ url_for('admin_update_user', target_id=u.id) }}" method="post">
+                      <input type="hidden" name="csrf" value="{{ csrf }}">
+                      <input type="hidden" name="action" value="grant_basic">
+                      <button type="submit" class="btn-secondary btn-sm">赠基础版</button>
+                    </form>
+                  {% endif %}
+                  <form action="{{ url_for('admin_update_user', target_id=u.id) }}" method="post" class="inline-row">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="set_quota">
+                    <input name="custom_quota_mb" type="number" min="0" placeholder="自定义MB" value="{{ (u.custom_quota_bytes // 1048576) if u.custom_quota_bytes is not none else '' }}" style="width:96px">
+                    <button type="submit" class="btn-ghost btn-sm">设配额</button>
+                  </form>
+                  {% if u.id != current_user.id %}
+                    <form action="{{ url_for('admin_update_user', target_id=u.id) }}" method="post">
+                      <input type="hidden" name="csrf" value="{{ csrf }}">
+                      <input type="hidden" name="action" value="toggle_disabled">
+                      <button type="submit" class="btn-danger btn-sm">{{ '启用' if u.disabled else '停用' }}</button>
+                    </form>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

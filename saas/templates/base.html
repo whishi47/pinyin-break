@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}学习休息站 · 家长云控台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='saas.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="{{ url_for('dashboard') if current_user else url_for('login') }}">
+        <span class="brand-dot"></span>学习休息站
+      </a>
+      <nav class="topnav">
+        {% if current_user %}
+          <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">控制台</a>
+          <a href="{{ url_for('materials') }}" class="{{ 'active' if request.endpoint == 'materials' }}">素材库</a>
+          <a href="{{ url_for('download_setup') }}">下载孩子端</a>
+          {% if current_user.role == 'admin' %}
+            <a href="{{ url_for('admin_index') }}" class="admin-link {{ 'active' if request.endpoint and request.endpoint.startswith('admin_') }}">管理后台</a>
+          {% endif %}
+          <form action="{{ url_for('logout') }}" method="post" class="inline-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="btn-ghost btn-sm">退出 ({{ current_user.username }})</button>
+          </form>
+        {% else %}
+          <a href="{{ url_for('download_setup') }}">下载孩子端</a>
+          <a href="{{ url_for('login') }}" class="{{ 'active' if request.endpoint == 'login' }}">登录</a>
+          <a href="{{ url_for('register') }}" class="btn-primary btn-sm">注册</a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap page-main">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flash-stack">
+          {% for category, msg in messages %}
+            <div class="alert {{ 'alert-error' if category == 'error' else 'alert-success' }}">{{ msg }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+    <div id="liveNotice" class="alert" hidden></div>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="wrap page-footer">
+    <span>学习休息站 SaaS 家庭云控台 · 手机/电脑随时管理孩子学习任务</span>
+  </footer>
+  <script defer src="{{ url_for('static', filename='saas.js') }}"></script>
+</body>
+</html>

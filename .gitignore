@@ -24,6 +24,9 @@ deploy13.py
 ssh_session.py
 keep_parent_open.py
 private_desktop.py
+saas/.env
+saas_data/
+.pytest_cache/
 
 # 供孩子电脑下载的已验证安装包
 !assets/PinyinBreak-Setup.exe

@@ -1,0 +1,312 @@
+{% extends "base.html" %}
+{% block title %}家庭控制台 · 学习休息站{% endblock %}
+
+{% block content %}
+<section class="card plan-banner">
+  <div class="plan-main">
+    <div class="plan-title-row">
+      <span class="badge {{ 'badge-ok' if entitlement.active else 'badge-warn' }}">{{ entitlement.tier_label }}</span>
+      {% if entitlement.plan_expires_at %}
+        <span class="muted small">高阶有效期至 {{ entitlement.plan_expires_at.strftime('%Y-%m-%d') }}</span>
+      {% elif entitlement.base_lifetime %}
+        <span class="muted small">基础版永久有效</span>
+      {% endif %}
+      {% if entitlement.expired_downgraded %}
+        <span class="badge badge-warn">高阶已到期，已保底基础额度</span>
+      {% endif %}
+    </div>
+    {% if entitlement.active %}
+      <div class="quota-box">
+        <div class="quota-head">
+          <span>云端素材空间</span>
+          <strong id="quotaSummary">{{ used_bytes | bytes }} / {{ quota_bytes | bytes }}</strong>
+        </div>
+        <div class="progress-track">
+          <div id="quotaBar" class="progress-fill {{ 'danger' if usage_pct >= 90 }}" style="width: {{ usage_pct }}%"></div>
+        </div>
+        <p class="muted small">
+          单文件上限 {{ entitlement.single_file_limit_bytes | bytes }} · 可绑 {{ entitlement.max_devices }} 台电脑 ·
+          孩子端自动本地缓存，只下载一次不费流量
+        </p>
+      </div>
+    {% endif %}
+  </div>
+
+  <form action="{{ url_for('redeem') }}" method="post" class="redeem-inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input name="code" type="text" required placeholder="输入卡密激活或扩容 (PB-XXXX-...)" aria-label="输入卡密">
+    <button type="submit" class="btn-primary">{{ '升级 / 扩容' if entitlement.active else '立即激活' }}</button>
+  </form>
+</section>
+
+{% if not entitlement.active %}
+  <section class="card onboarding-card">
+    <h2>激活你的家庭控制台</h2>
+    <p class="muted">输入购买的卡密即可立即解锁全部功能。孩子端支持中文拼音、数学、英语、通用问答、AI 启蒙及自定义视频课程。</p>
+    <div class="tier-grid">
+      <div class="tier-item">
+        <h3>基础版（一次性买断）</h3>
+        <div class="tier-price">永久有效</div>
+        <ul>
+          <li>500 MB 云端素材空间</li>
+          <li>单文件最大 100 MB</li>
+          <li>绑定 1 台孩子电脑</li>
+          <li>全部内置题库 + AI 启蒙课程</li>
+        </ul>
+      </div>
+      <div class="tier-item highlight">
+        <h3>进阶版（年卡）</h3>
+        <div class="tier-price">按年扩容</div>
+        <ul>
+          <li>2 GB 云端素材空间</li>
+          <li>单文件最大 300 MB</li>
+          <li>绑定 2 台孩子电脑</li>
+          <li>到期自动保底基础买断版</li>
+        </ul>
+      </div>
+      <div class="tier-item">
+        <h3>Plus 版（年卡）</h3>
+        <div class="tier-price">多娃/大视频</div>
+        <ul>
+          <li>10 GB 云端素材空间</li>
+          <li>单文件最大 512 MB</li>
+          <li>绑定 3 台孩子电脑</li>
+          <li>支持叠加空间扩容卡</li>
+        </ul>
+      </div>
+    </div>
+    <div class="action-row">
+      <a href="{{ url_for('download_setup') }}" class="btn-secondary">先下载 Windows 孩子端安装包</a>
+    </div>
+  </section>
+{% else %}
+
+  {% if devices|length > 1 %}
+    <div class="device-tabs">
+      {% for dev in devices %}
+        <a href="{{ url_for('dashboard', device=dev.id) }}" class="tab-pill {{ 'active' if active_device and dev.id == active_device.id }}">
+          {{ dev.name }}
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <section class="card device-card" id="devicePanel" data-device-id="{{ active_device.id if active_device else '' }}" data-csrf="{{ csrf }}">
+    <div class="card-head">
+      <div>
+        <div class="device-title-row">
+          <h2>{{ active_device.name if active_device else '尚未绑定孩子电脑' }}</h2>
+          <span id="onlineBadge" class="signal {{ 'live' if online }}">{{ '在线' if online else ('离线' if status else '未连接') }}</span>
+        </div>
+        <p id="lastSeenText" class="muted small">
+          {{ ('上次同步 ' ~ latest) if latest else '在孩子电脑安装客户端后，输入 8 位配对码即可连上' }}
+        </p>
+      </div>
+      <div class="head-actions">
+        <button type="button" id="refreshBtn" class="btn-ghost btn-sm">刷新状态</button>
+        <button type="button" id="openPairBtn" class="btn-primary btn-sm">{{ '配对 / 加设备' if active_device else '连接孩子电脑' }}</button>
+      </div>
+    </div>
+
+    <div class="metric-grid">
+      <div class="metric">
+        <span>今日游戏用时</span>
+        <strong id="todayVal">{% if 'Today' in status %}{{ status.Today // 60 }} 分 {{ status.Today % 60 }} 秒{% else %}—{% endif %}</strong>
+      </div>
+      <div class="metric">
+        <span>本轮已用</span>
+        <strong id="roundVal">{% if status %}{{ status.Round // 60 }} 分 {{ status.Round % 60 }} 秒{% else %}—{% endif %}</strong>
+      </div>
+      <div class="metric">
+        <span>当前学习</span>
+        <strong id="lessonVal">{{ modes.get(status.Lesson, '暂无任务') if online else '—' }}</strong>
+      </div>
+      <div class="metric">
+        <span>监测程序</span>
+        <strong id="targetVal">{{ status.get('Game', '等待连接') }}</strong>
+        <small id="timingVal" class="muted"></small>
+      </div>
+    </div>
+
+    <div id="pairBox" class="pair-box" hidden>
+      <div class="pair-box-head">
+        <strong>生成 8 位一次性配对码</strong>
+        <button type="button" id="closePairBtn" class="btn-ghost btn-sm">收起</button>
+      </div>
+      <div class="pair-controls">
+        <input id="pairDeviceName" type="text" value="{{ active_device.name if active_device else '孩子的电脑' }}" placeholder="给电脑起个名字">
+        {% if active_device %}
+          <button type="button" class="btn-secondary btn-sm" id="rebindPairBtn" data-mode="rebind">重新配对当前电脑</button>
+        {% endif %}
+        {% if devices|length < entitlement.max_devices %}
+          <button type="button" class="btn-primary btn-sm" id="newPairBtn" data-mode="new">绑定新电脑</button>
+        {% endif %}
+      </div>
+      <div class="pin-display">
+        <output id="pairCodeOut">•••• ••••</output>
+        <p id="pairExpiresText" class="muted small">点击上方按钮生成 8 位数字，在孩子端「设备配对」输入即可（10 分钟有效）。</p>
+      </div>
+      {% if active_device and full_pairing %}
+        <details class="small muted">
+          <summary>高级：设备管理与重命名 / 解绑</summary>
+          <div class="device-manage-row">
+            <form action="{{ url_for('rename_device', device_id=active_device.id) }}" method="post" class="inline-row">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input name="name" type="text" value="{{ active_device.name }}" required>
+              <button type="submit" class="btn-secondary btn-sm">改名</button>
+            </form>
+            <form action="{{ url_for('delete_device', device_id=active_device.id) }}" method="post" onsubmit="return confirm('解绑后该电脑将停止同步，确定解绑？')">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="btn-danger btn-sm">解绑设备</button>
+            </form>
+          </div>
+        </details>
+      {% endif %}
+    </div>
+
+    {% if active_device %}
+      <div class="remote-actions">
+        <form action="{{ url_for('command', device_id=active_device.id) }}" method="post" class="cmd-form" data-ajax-cmd>
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" name="action" value="start" class="btn-accent">立即开始学习</button>
+          <button type="submit" name="action" value="release" class="btn-secondary">解除当前学习</button>
+        </form>
+        <span id="receiptText" class="muted small">{{ receipt }}</span>
+      </div>
+    {% endif %}
+  </section>
+
+  <div class="dashboard-grid">
+    <section class="card">
+      <div class="card-head">
+        <h2>学习计划设置</h2>
+        <span class="badge" id="syncBadge">{{ sync }}</span>
+      </div>
+
+      {% if not active_device %}
+        <p class="muted">请先点击上方「连接孩子电脑」完成配对，配对后即可在这里随时发布学习任务。</p>
+      {% else %}
+        <form id="settingsForm" action="{{ url_for('publish', device_id=active_device.id) }}" method="post" class="stack">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="tasks_configured" value="1">
+
+          <fieldset class="fieldset">
+            <legend>游戏时间到后</legend>
+            <div class="radio-grid">
+              {% for key, label in [('Typing','答题练习'),('Video','看视频'),('Alternating','交替学习')] %}
+                <label class="radio-pill">
+                  <input type="radio" name="mode" value="{{ key }}" {{ 'checked' if policy.get('Mode', 'Typing') == key }}>
+                  <span>{{ label }}</span>
+                </label>
+              {% endfor %}
+            </div>
+          </fieldset>
+
+          <fieldset id="tasksField" class="fieldset">
+            <legend>交替练习内容（至少勾选 2 项）</legend>
+            <div class="check-grid">
+              {% for id, label in [('Pinyin','中文拼音'),('Math','数学'),('English','英语'),('General','通用问答'),('WorkBuddy','AI 启蒙'),('Video','视频章节')] %}
+                <label class="check-pill">
+                  <input type="checkbox" name="tasks" value="{{ id }}" {{ 'checked' if id in (policy.get('Tasks') or [policy.get('Subject','Pinyin'), 'Video']) }}>
+                  <span>{{ label }}</span>
+                </label>
+              {% endfor %}
+            </div>
+          </fieldset>
+
+          <div class="stepper-row">
+            <div class="field">
+              <label for="minutes">每轮游戏时间（分钟）</label>
+              <div class="stepper">
+                <button type="button" data-step="-5">−</button>
+                <input id="minutes" name="minutes" type="number" min="1" max="240" value="{{ policy.get('Minutes', 30) }}" required>
+                <button type="button" data-step="5">+</button>
+              </div>
+            </div>
+            <div class="field" id="practiceField">
+              <label for="practice">每轮练习量（字/题）</label>
+              <div class="stepper">
+                <button type="button" data-step="-6">−</button>
+                <input id="practice" name="practice" type="number" min="6" max="96" value="{{ policy.get('PracticeLength', 24) }}" required>
+                <button type="button" data-step="6">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="bankField" class="stack">
+            <label class="field">
+              <span>学习科目</span>
+              <select name="subject" id="subjectSelect">
+                {% for id, label in subjects.items() %}
+                  <option value="{{ id }}" {{ 'selected' if policy.get('Subject', 'Pinyin') == id }}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="field">
+              <span>学习题库</span>
+              <select name="bank" id="bankSelect">
+                <option value="">内置题库 · 随机抽题</option>
+                {% for asset in assets if asset.kind == 'bank' %}
+                  <option value="{{ asset.sha256 }}" {{ 'selected' if asset.sha256 == policy.get('Bank') }}>{{ asset.name }} ({{ asset.size_bytes | bytes }})</option>
+                {% endfor %}
+              </select>
+            </label>
+          </div>
+
+          <fieldset id="videosField" class="fieldset">
+            <legend>视频章节（按顺序每轮学 1 章）</legend>
+            <div class="chapter-list" id="chapterList">
+              {% for asset in assets if asset.kind == 'video' %}
+                <div class="chapter-item">
+                  <label>
+                    <input type="checkbox" name="video" value="{{ asset.sha256 }}" {{ 'checked' if asset.sha256 in (policy.get('Videos') or []) }}>
+                    <span>{{ asset.name }} <small class="muted">({{ asset.size_bytes | bytes }})</small></span>
+                  </label>
+                  <div class="chapter-btns">
+                    <button type="button" data-move="-1" aria-label="上移">↑</button>
+                    <button type="button" data-move="1" aria-label="下移">↓</button>
+                  </div>
+                </div>
+              {% else %}
+                <p class="muted small">暂未上传 MP4 视频，可在右侧或「素材库」上传。</p>
+              {% endfor %}
+            </div>
+          </fieldset>
+
+          <button type="submit" class="btn-primary btn-block">发布学习计划</button>
+        </form>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>快速上传素材</h2>
+        <a href="{{ url_for('materials') }}" class="text-link">管理全部素材 →</a>
+      </div>
+      <p class="muted small">
+        支持 CSV 题库（≤ 2 MB）与 MP4 视频（当前套餐单文件 ≤ {{ entitlement.single_file_limit_bytes | bytes }}）。
+        <a href="{{ url_for('download_pinyin_template') }}" class="text-link">拼音模板</a> ·
+        <a href="{{ url_for('download_questions_template') }}" class="text-link">通用问答模板</a>
+      </p>
+      <div class="upload-zone" id="uploadZone" data-csrf="{{ csrf }}" data-max-video="{{ entitlement.single_file_limit_bytes }}">
+        <input type="file" id="filePicker" accept=".csv,.mp4" multiple hidden>
+        <input type="file" id="folderPicker" webkitdirectory multiple hidden>
+        <p id="uploadStatus">点击选择文件或把 CSV / MP4 拖到这里</p>
+        <div class="action-row">
+          <button type="button" id="pickFilesBtn" class="btn-primary btn-sm">选择文件上传</button>
+          <button type="button" id="pickFolderBtn" class="btn-secondary btn-sm">上传文件夹</button>
+        </div>
+      </div>
+      <div class="mini-asset-list">
+        <p class="muted small">已上传 {{ assets|selectattr('kind','eq','bank')|list|length }} 份题库 · {{ assets|selectattr('kind','eq','video')|list|length }} 段视频</p>
+        {% for asset in assets[:6] %}
+          <div class="mini-asset-row">
+            <span class="truncate">{{ '📄' if asset.kind == 'bank' else '🎬' }} {{ asset.name }}</span>
+            <span class="muted small">{{ asset.size_bytes | bytes }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+{% endif %}
+{% endblock %}
