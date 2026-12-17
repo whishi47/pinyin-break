@@ -1,0 +1,23 @@
+[Unit]
+Description=Pinyin Break parent dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=pinyin-break-parent
+UMask=0077
+WorkingDirectory=/opt/pinyin-break-parent
+EnvironmentFile=/etc/pinyin-break-parent.conf
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/pinyin-break-parent/.venv/bin/python /opt/pinyin-break-parent/parent.py --data /var/lib/pinyin-break-parent --address ${PUBLIC_ADDRESS} --listen 0.0.0.0
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+# 本机生成文件
+__pycache__/
+output/
+verification-*/
+*.log
+parent-known-hosts
+parent-tunnel.log
+*.pyc
+
+# 编译与测试产物
+*.exe
+*.dll
+*.bak
+bin/
+obj/
+
+# 本地部署临时包
+*.tar.gz
+deploy13.py
+ssh_session.py
+keep_parent_open.py
+private_desktop.py
+
