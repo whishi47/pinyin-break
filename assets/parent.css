@@ -187,3 +187,13 @@ summary{margin-bottom:12px}
   .detailsActions button{padding:0 10px;font-size:13px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.task-options{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0}
+.task-options label{display:flex;align-items:center;gap:7px;padding:8px 12px;background:#f3f7fd;border:1px solid #dce6f4;border-radius:9px;cursor:pointer}
+.task-options label:has(:checked){background:#eaf2ff;border-color:#759de9;color:#234fc2}
+#tasksField small{display:block;color:var(--soft);line-height:1.7}
+.chapter-row{display:flex;align-items:center;gap:6px}
+.chapter-row label{flex:1;min-width:0;overflow-wrap:anywhere}
+.chapter-row button{height:30px;min-width:30px;padding:0 8px;color:var(--blue);background:#eff4fc;border-radius:7px}
+
+.folder-actions{display:flex;justify-content:center;gap:12px;margin:4px 0 10px}.folder-actions button{height:36px;border-radius:9px;padding:0 14px;color:var(--blue);background:#eff4fc}

@@ -1,0 +1,446 @@
+use crate::model::*;
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    time::Duration,
+};
+use windows_sys::Win32::Security::Cryptography::*;
+
+pub const SERVER: &str = include_str!("../server-public.txt");
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn request(code: &str, path: &str, body: &[u8], output: impl Write, limit: u64) -> Result<()> {
+    let kind = if path == "/pair" {
+        "text/plain"
+    } else {
+        "application/json"
+    };
+    request_stream(code, path, body, body.len() as u64, kind, output, limit)
+}
+fn request_stream(
+    code: &str,
+    path: &str,
+    mut body: impl Read,
+    length: u64,
+    kind: &str,
+    mut output: impl Write,
+    limit: u64,
+) -> Result<()> {
+    let mut fields = code.trim().split('|');
+    let address: SocketAddr = fields
+        .next()
+        .and_then(|x| x.strip_prefix("https://"))
+        .context("地址无效")?
+        .parse()?;
+    let fingerprint = fields.next().context("证书无效")?;
+    let token = fields.next().context("配对信息无效")?;
+    ensure!(
+        fields.next().is_none()
+            && (if path == "/pair" {
+                token.is_empty()
+            } else {
+                token.len() == 43
+            })
+            && token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
+        "配对信息无效"
+    );
+    let timeout = Duration::from_secs(10);
+    let tcp = TcpStream::connect_timeout(&address, timeout)
+        .context("无法连接服务器，请检查孩子电脑的网络和 TCP 8766 端口")?;
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    // 家庭服务器使用自签名证书，发送任何请求前必须比对已配对证书并检查有效期。
+    let connector = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .use_sni(false)
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .build()?;
+    let mut stream = connector
+        .connect(&address.ip().to_string(), tcp)
+        .context("安全连接失败，请检查电脑时间和网络")?;
+    let der = stream.peer_certificate()?.context("缺少证书")?.to_der()?;
+    ensure!(digest(&der) == fingerprint, "服务器证书已变化");
+    unsafe {
+        let cert = CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32);
+        ensure!(!cert.is_null(), "证书格式错误");
+        let valid = CertVerifyTimeValidity(std::ptr::null(), (*cert).pCertInfo) == 0;
+        CertFreeCertificateContext(cert);
+        ensure!(valid, "证书不在有效期内，请检查电脑日期和时间");
+    }
+    let method = if length == 0 { "GET" } else { "POST" };
+    write!(stream,"{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n",length)?;
+    if !token.is_empty() {
+        write!(stream, "Authorization: Bearer {token}\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    ensure!(
+        std::io::copy(&mut body.by_ref().take(length), &mut stream)? == length,
+        "上传文件不完整"
+    );
+    stream.flush()?;
+    let mut reader = BufReader::new(stream);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        ensure!(
+            reader.by_ref().take(16384).read_until(b'\n', &mut head)? > 0 && head.len() < 16384,
+            "无效响应"
+        );
+    }
+    let mut headers = [httparse::EMPTY_HEADER; 48];
+    let mut response = httparse::Response::new(&mut headers);
+    ensure!(response.parse(&head)?.is_complete(), "服务器响应不完整");
+    match response.code {
+        Some(200) => (),
+        Some(403) if path == "/pair" => {
+            anyhow::bail!("配对码不正确或已失效，请使用后台最新生成的 8 位码")
+        }
+        Some(401) => anyhow::bail!("设备授权已失效，请重新配对"),
+        Some(404) => anyhow::bail!("服务器未找到请求的资源"),
+        Some(status) => anyhow::bail!("服务器返回错误 {status}，请稍后重试"),
+        None => anyhow::bail!("无法识别服务器响应"),
+    }
+    let size: u64 = std::str::from_utf8(
+        response
+            .headers
+            .iter()
+            .find(|x| x.name.eq_ignore_ascii_case("Content-Length"))
+            .context("缺少长度")?
+            .value,
+    )?
+    .parse()?;
+    ensure!(size > 0 && size <= limit, "响应大小无效");
+    ensure!(
+        std::io::copy(&mut reader.take(size), &mut output)? == size,
+        "下载不完整"
+    );
+    Ok(())
+}
+pub fn enroll(server: &str, digits: &str) -> Result<String> {
+    use unicode_normalization::UnicodeNormalization;
+    // 家长页每四位分组，复制时允许保留分隔空格和全角数字。
+    let digits: String = digits
+        .nfkc()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    ensure!(
+        digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit()),
+        "请输入 8 位数字配对码"
+    );
+    let mut bytes = Vec::new();
+    request(server.trim(), "/pair", digits.as_bytes(), &mut bytes, 43).map_err(|e| {
+        if e.downcast_ref::<std::io::Error>().is_some() && e.chain().count() == 1 {
+            anyhow::anyhow!("配对请求中断，请检查网络，重新生成配对码后再试")
+        } else {
+            e
+        }
+    })?;
+    ensure!(
+        bytes.len() == 43
+            && bytes
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-'),
+        "配对失败"
+    );
+    Ok(format!("{}{}", server.trim(), String::from_utf8(bytes)?))
+}
+pub fn connect(server: &str, value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.starts_with("https://") {
+        let token = value
+            .strip_prefix(server.trim())
+            .context("完整配对码与当前服务器不匹配")?;
+        ensure!(
+            token.len() == 43
+                && token
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
+            "完整配对码格式错误"
+        );
+        return Ok(value.into());
+    }
+    enroll(server, value)
+}
+fn correct(path: &Path, id: &str) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut sha = Sha256::new();
+    std::io::copy(&mut f, &mut sha).is_ok() && format!("{:x}", sha.finalize()) == id
+}
+fn asset(code: &str, dir: &Path, id: &str, ext: &str) -> Result<String> {
+    ensure!(
+        id.len() == 64 && id.bytes().all(|x| x.is_ascii_hexdigit()),
+        "素材编号无效"
+    );
+    let path = dir.join(format!("{id}.{ext}"));
+    if !correct(&path, id) {
+        let tmp = path.with_extension("part");
+        let limit = if ext == "csv" { 2 } else { 512 };
+        let result = request(
+            code,
+            &format!("/files/{id}"),
+            &[],
+            fs::File::create(&tmp)?,
+            limit * 1024 * 1024,
+        );
+        if result.is_err() || !correct(&tmp, id) {
+            let _ = fs::remove_file(tmp);
+            anyhow::bail!("素材下载或校验失败")
+        }
+        fs::rename(tmp, &path)?;
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Command {
+    pub id: u64,
+    pub action: String,
+    pub expires: f64,
+}
+fn default_subject() -> String {
+    "Pinyin".into()
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Policy {
+    pub revision: u64,
+    pub minutes: u64,
+    pub practice_length: usize,
+    pub mode: String,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+    #[serde(default = "default_subject")]
+    pub subject: String,
+    bank: String,
+    pub videos: Vec<String>,
+    #[serde(default)]
+    pub video_names: Vec<String>,
+    #[serde(skip)]
+    pub questions: Lines,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Update {
+    #[serde(skip)]
+    pub library: Vec<SharedAsset>,
+    #[serde(skip)]
+    pub uploaded: Vec<UploadAsset>,
+    #[serde(skip)]
+    pub transfer_error: String,
+    pub policy: Option<Policy>,
+    pub command: Option<Command>,
+}
+pub fn status(s: &Session, playing: bool) -> Vec<u8> {
+    json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,
+"Game":Path::new(&s.settings.game_path).file_name().unwrap_or_default().to_string_lossy(),
+"Timing":if !s.settings.enabled{"disabled"}else if playing{"playing"}else{"idle"},
+"Lesson":if s.practice_required{s.active_lesson.as_str()}else{"None"},
+"Revision":s.remote_revision,"Command":s.last_remote_command})
+    .to_string()
+    .into_bytes()
+}
+pub fn sync(
+    code: &str,
+    payload: &[u8],
+    dir: &Path,
+    revision: u64,
+    studying: bool,
+) -> Result<Update> {
+    let mut bytes = Vec::new();
+    request(code, "/sync", payload, &mut bytes, 65536)?;
+    let mut update: Update = serde_json::from_slice(&bytes)?;
+    update.policy = update.policy.filter(|p| !studying && p.revision > revision);
+    if let Some(p) = &mut update.policy {
+        ensure!(
+            (1..=240).contains(&p.minutes)
+                && (6..=96).contains(&p.practice_length)
+                && p.videos.len() <= 200
+                && (p.mode == "Typing"
+                    || (p.mode == "Video" && !p.videos.is_empty())
+                    || p.mode == "Alternating"),
+            "学习规则不完整"
+        );
+        ensure!(
+            p.tasks.len() <= SUBJECTS.len() + 1
+                && p.tasks
+                    .iter()
+                    .all(|t| *t == "Video" || SUBJECTS.iter().any(|(id, _)| id == t)),
+            "交替任务无效"
+        );
+        let needs_video = p.mode == "Video"
+            || p.mode == "Alternating"
+                && (p.tasks.is_empty() || p.tasks.iter().any(|t| t == "Video"));
+        ensure!(!needs_video || !p.videos.is_empty(), "请为视频任务添加章节");
+        ensure!(
+            p.mode != "Alternating" || p.tasks.is_empty() || p.tasks.len() >= 2,
+            "交替练习至少勾选两项"
+        );
+        ensure!(
+            SUBJECTS.iter().any(|(id, _)| *id == p.subject),
+            "学习科目无效"
+        );
+        fs::create_dir_all(dir)?;
+        if !p.bank.is_empty() {
+            ensure!(
+                p.subject != "WorkBuddy",
+                "AI 启蒙使用内置阅读选择题课程，不能指定 CSV 题库"
+            );
+            p.questions = parse(&fs::read(asset(code, dir, &p.bank, "csv")?)?, b',')?;
+            ensure!(
+                p.questions
+                    .rows
+                    .iter()
+                    .all(|l| l.answer.is_empty() == (p.subject == "Pinyin")),
+                "服务器题库与科目不匹配"
+            );
+        }
+        ensure!(
+            p.video_names.is_empty() || p.video_names.len() == p.videos.len(),
+            "视频章节名称不完整"
+        );
+        ensure!(
+            p.video_names.iter().all(|name| name.chars().count() <= 260),
+            "视频章节名称过长"
+        );
+        for file in &mut p.videos {
+            *file = asset(code, dir, file, "mp4")?;
+        }
+    }
+    Ok(update)
+}
+
+/// 先补传本机导入素材，再同步共享素材和学习计划；内容摘要保证重试不产生重复素材。
+pub fn exchange(
+    code: &str,
+    payload: &[u8],
+    dir: &Path,
+    revision: u64,
+    studying: bool,
+    mut pending: Vec<UploadAsset>,
+) -> Result<Update> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    #[derive(Deserialize)]
+    struct Catalog {
+        #[serde(rename = "Assets")]
+        assets: Vec<SharedAsset>,
+    }
+    fs::create_dir_all(dir)?;
+    let mut bytes = Vec::new();
+    request(code, "/library", &[], &mut bytes, 1024 * 1024)?;
+    let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
+    let mut uploaded = vec![];
+    let mut transfer_error = String::new();
+    for item in &mut pending {
+        let result = (|| -> Result<()> {
+            let path = Path::new(&item.file);
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            ensure!(ext == "csv" || ext == "mp4", "待同步素材格式无效");
+            let size = fs::metadata(path)?.len();
+            ensure!(
+                size > 0
+                    && size
+                        <= if ext == "csv" {
+                            2 * 1024 * 1024
+                        } else {
+                            512 * 1024 * 1024
+                        },
+                "待同步素材大小无效"
+            );
+            let mut hash = Sha256::new();
+            std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+            let id = format!("{:x}", hash.finalize());
+            item.id = id.clone();
+            if !catalog.assets.iter().any(|asset| asset.id == id) {
+                let route = format!(
+                    "/upload/{id}/{}",
+                    URL_SAFE_NO_PAD.encode(item.name.as_bytes())
+                );
+                let mut response = Vec::new();
+                request_stream(
+                    code,
+                    &route,
+                    fs::File::open(path)?,
+                    size,
+                    "application/octet-stream",
+                    &mut response,
+                    4096,
+                )?;
+                let result: serde_json::Value = serde_json::from_slice(&response)?;
+                ensure!(result["Id"].as_str() == Some(&id), "素材上传结果无效");
+                catalog.assets.push(SharedAsset {
+                    id: id.clone(),
+                    name: item.name.clone(),
+                    kind: if ext == "csv" { "bank" } else { "video" }.into(),
+                    size,
+                    file: String::new(),
+                });
+            }
+            let cached = dir.join(format!("{id}.{ext}"));
+            if !cached.is_file() {
+                fs::copy(path, &cached)?;
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            uploaded.push(item.clone());
+        } else {
+            transfer_error = format!("{} 上传失败，请检查文件或网络", item.name);
+        }
+    }
+    let mut update = sync(code, payload, dir, revision, studying)?;
+    for item in &mut catalog.assets {
+        ensure!(
+            item.id.len() == 64 && item.id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "云端素材编号无效"
+        );
+        ensure!(
+            item.size > 0
+                && item.size
+                    <= if item.kind == "bank" {
+                        2 * 1024 * 1024
+                    } else {
+                        512 * 1024 * 1024
+                    },
+            "云端素材大小无效"
+        );
+        ensure!(
+            item.kind == "video" || item.kind == "bank",
+            "云端素材类型无效"
+        );
+        ensure!(item.name.chars().count() <= 260, "云端素材名称过长");
+        let ext = if item.kind == "video" { "mp4" } else { "csv" };
+        let cached = dir.join(format!("{}.{ext}", item.id));
+        let present = fs::metadata(&cached).is_ok_and(|m| m.len() == item.size);
+        item.file = if present {
+            cached.to_string_lossy().into_owned()
+        } else {
+            match asset(code, dir, &item.id, ext) {
+                Ok(file) => file,
+                Err(_) => {
+                    transfer_error = format!("{} 下载失败，将自动重试", item.name);
+                    String::new()
+                }
+            }
+        };
+    }
+    update.library = catalog.assets;
+    update.uploaded = uploaded;
+    update.transfer_error = transfer_error;
+    Ok(update)
+}

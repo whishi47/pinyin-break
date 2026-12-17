@@ -8,6 +8,8 @@ let dirty = false;
 let refreshing = false;
 let pendingConfirmation;
 let countdown;
+let libraryRevision;
+let loadingMaterials = false;
 
 function notify(message, error = false) {
   notice.textContent = message;
@@ -24,7 +26,8 @@ function duration(seconds) {
 
 function displayStatus(data) {
   const {status, latest, online, receipt, sync} = data;
-  const tasks = {Typing: '拼音打字', Video: '看视频', None: '暂无任务'};
+  if (libraryRevision !== data.library_revision) refreshMaterials(data.library_revision);
+  const tasks = {Typing: '答题练习', Video: '看视频', Choice: 'AI 阅读答题', None: '暂无任务'};
   const timing = {playing: '正在计时', idle: '等待游戏进入前台', disabled: '计时已关闭'};
   byId('today').textContent = duration(status.Today);
   byId('round').textContent = duration(status.Round);
@@ -39,6 +42,18 @@ function displayStatus(data) {
   if (!dirty) byId('sync').textContent = sync;
 }
 
+async function refreshMaterials(revision) {
+  if (loadingMaterials || upload.ariaBusy === 'true') return;
+  loadingMaterials = true;
+  try {
+    const response = await fetch('/materials', {signal: AbortSignal.timeout(8000)});
+    if (!response.ok) return;
+    applyUploaded(new DOMParser().parseFromString(await response.text(), 'text/html'));
+    libraryRevision = revision;
+  } catch {
+    notify('素材同步暂时中断，将自动重试。', true);
+  } finally { loadingMaterials = false; }
+}
 async function refresh(manual) {
   if (refreshing || (document.hidden && !manual)) return;
   refreshing = true;
@@ -67,11 +82,16 @@ refresh(false);
 
 function updateMode() {
   const mode = settings.elements.mode.value;
+  if (settings.elements.subject && settings.elements.subject.value === 'WorkBuddy' && byId('bank')) {
+    byId('bank').value = '';
+  }
   byId('bankField').hidden = mode === 'Video';
   byId('practice').closest('.number').hidden = mode === 'Video';
-  byId('videosField').hidden = mode === 'Typing';
+  byId('tasksField').hidden=mode!=='Alternating';
+  const videoTask=mode==='Video' || mode==='Alternating' && !!settings.querySelector('[name="tasks"][value="Video"]:checked');
+  byId('videosField').hidden=!videoTask;
   byId('publishHint').textContent = mode === 'Alternating'
-    ? '打字与视频按轮次交替进行。' : '发布后，孩子端联网时自动同步。';
+    ? '按勾选项目的显示顺序，逐轮安排学习。' : '发布后，孩子端联网时自动同步。';
 }
 
 function markChanged() {
@@ -80,6 +100,18 @@ function markChanged() {
   updateMode();
 }
 settings.addEventListener('input', markChanged);
+settings.addEventListener('click', event => {
+  const button = event.target.closest('[data-move]');
+  if (!button) return;
+  const row = button.closest('.chapter-row');
+  const direction = Number(button.dataset.move);
+  const neighbor = direction < 0 ? row.previousElementSibling : row.nextElementSibling;
+  if (!neighbor) return;
+  // DOM 顺序决定发布的章节顺序，上传刷新时也沿用当前编辑顺序。
+  if (direction < 0) neighbor.before(row);
+  else neighbor.after(row);
+  markChanged();
+});
 updateMode();
 
 for (const button of document.querySelectorAll('[data-step]')) {
@@ -174,6 +206,24 @@ byId('connect').onclose = () => {
   byId('copy').textContent = '复制完整配对码';
 };
 
+function applyUploaded(fragment) {
+      // 上传素材时保留家长正在编辑的学习计划。
+      const selectedBank = byId('bank').value;
+      const selectedVideos = new Set(new FormData(settings).getAll('video'));
+      const chapterOrder = [...settings.querySelectorAll('[name=video]')].map(item => item.value);
+      for (const id of ['bank', 'videosField', 'counts']) {
+        byId(id).replaceChildren(...fragment.getElementById(id).childNodes);
+      }
+      byId('bank').value = selectedBank;
+      for (const item of settings.querySelectorAll('[name=video]')) item.checked = selectedVideos.has(item.value);
+      const container = byId('videosField').querySelector('.videos');
+      for (const id of [...chapterOrder].reverse()) {
+        const item = [...container.querySelectorAll('[name=video]')].find(field => field.value === id);
+        if (item) container.prepend(item.closest('.chapter-row'));
+      }
+      updateMode();
+}
+
 async function postForm(form, data, button) {
   if (form.ariaBusy === 'true') return;
   form.ariaBusy = 'true';
@@ -191,15 +241,7 @@ async function postForm(form, data, button) {
       return;
     }
     if (form.id === 'upload') {
-      // 上传素材时保留家长正在编辑的学习计划。
-      const selectedBank = byId('bank').value;
-      const selectedVideos = new Set(new FormData(settings).getAll('video'));
-      for (const id of ['bank', 'videosField', 'counts']) {
-        byId(id).replaceChildren(...fragment.getElementById(id).childNodes);
-      }
-      byId('bank').value = selectedBank;
-      for (const item of settings.querySelectorAll('[name=video]')) item.checked = selectedVideos.has(item.value);
-      updateMode();
+      applyUploaded(fragment);
     }
     if (form.id === 'settings') dirty = false;
     notify(message);
@@ -217,7 +259,8 @@ async function postForm(form, data, button) {
 settings.onsubmit = event => {
   event.preventDefault();
   const data = new FormData(settings);
-  if (data.get('mode') !== 'Typing' && !data.has('video')) {
+  if(data.get('mode')==='Alternating' && data.getAll('tasks').length<2){notify('交替练习至少勾选两项。',true);return;}
+  if ((data.get('mode') === 'Video' || data.get('mode')==='Alternating' && data.getAll('tasks').includes('Video')) && !data.has('video')) {
     notify('请上传并勾选至少一段视频。', true);
     return;
   }
@@ -237,28 +280,54 @@ byId('command').onsubmit = event => {
 
 const upload = byId('upload');
 const drop = byId('drop');
-function sendFile(file) {
-  if (!file) return;
-  const extension = file.name.split('.').pop().toLowerCase();
-  const maximum = {csv: 2, mp4: 512}[extension];
-  if (!maximum || !file.size || file.size > maximum * 1024 * 1024) {
-    notify('请选择有效文件，CSV 最大 2 MB，MP4 最大 512 MB。', true);
-    upload.reset();
-    return;
-  }
-  const data = new FormData(upload);
-  data.set('file', file);
-  postForm(upload, data, byId('uploadLabel'));
+let failedUploads = [];
+function supportedFile(file) {
+  const maximum = {csv: 2, mp4: 512}[file.name.split('.').pop().toLowerCase()];
+  return maximum && file.size > 0 && file.size <= maximum * 1024 * 1024;
 }
-upload.elements.file.onchange = event => sendFile(event.target.files[0]);
-drop.ondragover = event => {
-  event.preventDefault();
-  drop.classList.add('hover');
-};
+async function sendFiles(selection) {
+  if (upload.ariaBusy === 'true') return;
+  const files = [...selection].filter(file => /\.(csv|mp4)$/i.test(file.name))
+    .sort((a,b) => (a.webkitRelativePath || a.name) < (b.webkitRelativePath || b.name) ? -1 : 1);
+  if (!files.length) return notify('没有找到 CSV 题库或 MP4 视频。', true);
+  if (files.length > 200) return notify('每次最多上传 200 个文件。', true);
+  upload.ariaBusy = 'true';
+  failedUploads = [];
+  byId('retryUpload').hidden = true;
+  const controls = [upload.elements.file, byId('folderInput'), byId('chooseFolder'), byId('retryUpload')];
+  for (const field of controls) field.disabled = true;
+  let successes = 0;
+  let fragment;
+  try {
+    for (const [index, file] of files.entries()) {
+      byId('uploadLabel').textContent = '正在上传 ' + (index + 1) + ' / ' + files.length;
+      if (!supportedFile(file)) { failedUploads.push(file); continue; }
+      try {
+        const data = new FormData();
+        data.set('csrf', csrf);
+        data.set('file', file, file.webkitRelativePath || file.name);
+        const response = await fetch('/upload', {method: 'POST', body: data});
+        if (!response.ok) throw new Error();
+        fragment = new DOMParser().parseFromString(await response.text(), 'text/html');
+        successes += 1;
+      } catch { failedUploads.push(file); }
+    }
+    if (fragment) applyUploaded(fragment);
+    notify('上传完成：成功 ' + successes + ' 个，失败 ' + failedUploads.length + ' 个。' +
+      (failedUploads.length ? '可重试失败文件；CSV 最大 2 MB，单个 MP4 最大 512 MB。' : '素材会自动同步到已配对孩子端。'), failedUploads.length > 0);
+  } finally {
+    upload.ariaBusy = 'false';
+    for (const field of controls) field.disabled = false;
+    byId('retryUpload').hidden = failedUploads.length === 0;
+    byId('uploadLabel').textContent = '选择文件或拖放到这里';
+    upload.reset();
+    byId('folderInput').value = '';
+  }
+}
+upload.elements.file.onchange = event => sendFiles(event.target.files);
+byId('chooseFolder').onclick = () => byId('folderInput').click();
+byId('folderInput').onchange = event => sendFiles(event.target.files);
+byId('retryUpload').onclick = () => sendFiles([...failedUploads]);
+drop.ondragover = event => { event.preventDefault(); drop.classList.add('hover'); };
 drop.ondragleave = () => drop.classList.remove('hover');
-drop.ondrop = event => {
-  event.preventDefault();
-  drop.classList.remove('hover');
-  if (event.dataTransfer.files.length !== 1) return notify('每次请选择一个文件。', true);
-  sendFile(event.dataTransfer.files[0]);
-};
+drop.ondrop = event => { event.preventDefault(); drop.classList.remove('hover'); sendFiles(event.dataTransfer.files); };

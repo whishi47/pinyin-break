@@ -1,4 +1,5 @@
 import argparse
+import base64
 import csv
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -23,7 +24,8 @@ from flask import Flask, abort, jsonify, render_template, request, send_file
 
 FILE_LIMIT = 512 * 1024 * 1024
 TEMPLATE_ROOT = Path(__file__).parent
-MODES = {"Typing": "拼音打字", "Video": "看视频", "Alternating": "打字和视频交替"}
+SUBJECTS = {"Pinyin":"中文拼音","Math":"数学","English":"英语","General":"通用问答","WorkBuddy":"AI 启蒙"}
+MODES = {"Typing": "答题练习", "Video": "看视频", "Alternating": "答题和视频交替"}
 
 
 def credentials(root):
@@ -104,13 +106,46 @@ def valid_hash(value):
     return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
 
 
+def store_asset(root, stream, filename, expected=None):
+    """两端共用素材校验和内容去重，目录仅作为显示名称，落盘位置由内容摘要决定。"""
+    parts = filename.replace("\\", "/").split("/")
+    if not filename or len(filename)>260 or any(part in ("", ".", "..") for part in parts):
+        raise ValueError("文件相对路径无效或超过 260 字。")
+    extension = Path(filename).suffix.lower()
+    if extension not in (".csv", ".mp4"):
+        raise ValueError("请选择 CSV 题库或 MP4 视频。")
+    kind, maximum = ("bank", 2 * 1024 * 1024) if extension == ".csv" else ("video", FILE_LIMIT)
+    temporary = root / "files" / ("upload-" + secrets.token_hex(12))
+    digest, size = hashlib.sha256(), 0
+    try:
+        with temporary.open("xb") as destination:
+            while block := stream.read(1024 * 1024):
+                size += len(block)
+                if size > maximum:
+                    raise ValueError("CSV 最大 2 MB，单段 MP4 最大 512 MB。")
+                digest.update(block)
+                destination.write(block)
+        if size == 0:
+            raise ValueError("文件是空的。")
+        if kind == "bank":
+            validate_bank(temporary)
+        identity = digest.hexdigest()
+        if expected is not None and identity != expected:
+            raise ValueError("素材内容摘要不匹配。")
+        os.replace(temporary, root / "files" / identity)
+        with database(root) as db:
+            db.execute("INSERT OR IGNORE INTO assets VALUES (?, ?, ?, ?)", (identity, filename, kind, size))
+        return identity
+    finally:
+        temporary.unlink(missing_ok=True)
+
 def create_apps(root, address, admin_port, device_port, fingerprint):
     parent = Flask("parent", template_folder=str(TEMPLATE_ROOT),
                    static_folder=str(TEMPLATE_ROOT / "assets"), static_url_path="/assets")
     device = Flask("device")
     parent.config.update(MAX_CONTENT_LENGTH=FILE_LIMIT + 1024 * 1024,
                          TRUSTED_HOSTS=["127.0.0.1", "localhost"])
-    device.config["MAX_CONTENT_LENGTH"] = 4096
+    device.config["MAX_CONTENT_LENGTH"] = FILE_LIMIT
     csrf = secrets.token_urlsafe(32)
 
     @parent.before_request
@@ -152,19 +187,27 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         else:
             receipt = "等待孩子端接收，操作两分钟内有效。"
         sync = "未发布" if not policy else "已同步" if status.get("Revision") == policy["Revision"] else "待同步"
-        return dict(status=status, latest=latest, online=online, receipt=receipt, sync=sync, policy=policy)
+        library_revision=hashlib.sha256("|".join(row["id"] for row in db.execute("SELECT id FROM assets ORDER BY rowid")).encode()).hexdigest()
+        return dict(status=status, latest=latest, online=online, receipt=receipt, sync=sync, policy=policy, library_revision=library_revision)
 
     def render(message="", error=False):
         with database(root) as db:
             assets = db.execute("SELECT * FROM assets ORDER BY rowid").fetchall()
             state = snapshot(db)
             token = read(db, "token")
+        # 已发布章节保持家长指定的顺序，新上传素材追加到末尾。
+        order = state["policy"].get("Videos", []) if state["policy"] else []
+        assets = sorted(assets, key=lambda asset: order.index(asset["id"]) if asset["id"] in order else len(order))
         pairing = f"https://{address}:{device_port}|{fingerprint}|{token}"
-        return render_template("parent.html", assets=assets, modes=MODES, pairing=pairing, csrf=csrf,
+        return render_template("parent.html", assets=assets, modes=MODES, subjects=SUBJECTS, pairing=pairing, csrf=csrf,
                                message=message, error=error, **state)
 
     @parent.get("/")
     def dashboard():
+        return render()
+
+    @parent.get("/materials")
+    def materials():
         return render()
 
     @parent.get("/status")
@@ -186,35 +229,15 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         uploaded = request.files.get("file")
         if uploaded is None or not uploaded.filename:
             return render("请选择题库或视频文件。", True), 400
-        filename = Path(uploaded.filename.replace("\\", "/")).name
+        filename = uploaded.filename.replace("\\", "/")
         extension = Path(filename).suffix.lower()
         if extension not in (".csv", ".mp4"):
             return render("请选择 CSV 题库或 MP4 视频。", True), 400
-        kind, maximum = ("bank", 2 * 1024 * 1024) if extension == ".csv" else ("video", FILE_LIMIT)
-        temporary = root / "files" / ("upload-" + secrets.token_hex(12))
-        digest = hashlib.sha256()
-        size = 0
         try:
-            with temporary.open("xb") as destination:
-                while block := uploaded.stream.read(1024 * 1024):
-                    size += len(block)
-                    if size > maximum:
-                        raise ValueError("CSV 最大 2 MB，单段 MP4 最大 512 MB。")
-                    digest.update(block)
-                    destination.write(block)
-            if size == 0:
-                raise ValueError("文件是空的。")
-            if kind == "bank":
-                validate_bank(temporary)
-            identity = digest.hexdigest()
-            os.replace(temporary, root / "files" / identity)
-            with database(root) as db:
-                db.execute("INSERT OR IGNORE INTO assets VALUES (?, ?, ?, ?)", (identity, filename, kind, size))
+            store_asset(root, uploaded.stream, filename)
         except (ValueError, UnicodeError, csv.Error) as error:
             return render(str(error), True), 400
-        finally:
-            temporary.unlink(missing_ok=True)
-        return render("文件已上传。发布学习设置后，孩子端才会使用这些文件。")
+        return render("素材已导入并加入同步库。发布设置后用于学习任务。")
 
     @parent.post("/publish")
     def publish():
@@ -224,18 +247,40 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
             mode = request.form.get("mode")
             if mode not in MODES:
                 raise ValueError("请选择学习任务。")
+            subject=request.form.get("subject","Pinyin")
+            if subject not in SUBJECTS:
+                raise ValueError("请选择有效学习科目。")
             bank = request.form.get("bank", "")
             videos = list(dict.fromkeys(request.form.getlist("video")))
-            if len(videos) > 20 or (mode != "Typing" and not videos):
-                raise ValueError("请为视频模式选择 1–20 段已上传的视频。")
+            tasks=list(dict.fromkeys(request.form.getlist("tasks")))
+            if any(t not in (*SUBJECTS,"Video") for t in tasks) or len(tasks)>len(SUBJECTS)+1:
+                raise ValueError("交替任务无效。")
+            if mode=="Alternating" and not tasks and not request.form.get("tasks_configured"):
+                tasks=[subject,"Video"]
+            if mode=="Alternating" and len(tasks)<2:
+                raise ValueError("交替练习至少勾选两项。")
+            needs_video=mode=="Video" or mode=="Alternating" and "Video" in tasks
+            if len(videos) > 200 or (needs_video and not videos):
+                raise ValueError("请为视频模式选择 1–200 段已上传的视频。")
             with database(root) as db:
                 db.execute("BEGIN IMMEDIATE")
-                assets = {row["id"]: row["kind"] for row in db.execute("SELECT id, kind FROM assets")}
+                asset_rows = db.execute("SELECT id, kind, name FROM assets").fetchall()
+                assets = {row["id"]: row["kind"] for row in asset_rows}
+                names = {row["id"]: row["name"] for row in asset_rows}
                 if (bank and assets.get(bank) != "bank") or any(assets.get(video) != "video" for video in videos):
                     raise ValueError("选中的素材已不可用。")
+                if bank:
+                    if subject == "WorkBuddy":
+                        raise ValueError("AI 启蒙使用内置阅读选择题课程，请将学习题库设为内置题库。")
+                    header=(root/"files"/bank).open(encoding="utf-8-sig",newline="")
+                    with header:
+                        columns=next(csv.reader(header),[])
+                    generic=columns==["题目","答案"]
+                    if generic == (subject=="Pinyin"):
+                        raise ValueError("题库与科目不匹配，拼音用汉字、拼音，其他科目用题目、答案。")
                 previous = json.loads(read(db, "policy", "{}"))
                 policy = dict(Revision=previous.get("Revision", 0) + 1, Minutes=minutes,
-                              PracticeLength=practice, Mode=mode, Bank=bank, Videos=videos)
+                              PracticeLength=practice, Mode=mode, Subject=subject, Tasks=tasks, Bank=bank, Videos=videos, VideoNames=[names[video] for video in videos])
                 write(db, "policy", json.dumps(policy))
         except ValueError as error:
             return render(str(error), True), 400
@@ -262,6 +307,8 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
 
     @device.before_request
     def check_token():
+        if request.endpoint != "device_upload" and (request.content_length or 0) > 4096:
+            abort(413)
         if request.endpoint == "enroll":
             return
         with database(root) as db:
@@ -269,6 +316,23 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         expected = "Bearer " + token
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(), expected.encode()):
             abort(401)
+
+    @device.get("/library")
+    def library():
+        with database(root) as db:
+            rows = db.execute("SELECT id, name, kind, size FROM assets ORDER BY rowid").fetchall()
+        return jsonify(Assets=[dict(row) for row in rows])
+
+    @device.post("/upload/<identity>/<encoded_name>")
+    def device_upload(identity, encoded_name):
+        if not valid_hash(identity):
+            abort(400)
+        try:
+            name = base64.urlsafe_b64decode(encoded_name + "=" * (-len(encoded_name) % 4)).decode("utf-8")
+            saved = store_asset(root, request.stream, name, identity)
+        except (ValueError, UnicodeError, csv.Error):
+            return jsonify(Error="素材校验失败，请检查文件格式和大小"), 400
+        return jsonify(Id=saved)
 
     @device.post("/pair")
     def enroll():
@@ -303,7 +367,7 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         except ValueError:
             abort(400)
         lesson = payload.get("Lesson")
-        status["Lesson"] = lesson if lesson in ("Typing", "Video") else "None"
+        status["Lesson"] = lesson if lesson in ("Typing", "Video", "Choice") else "None"
         game = payload.get("Game")
         if isinstance(game, str) and game.lower().endswith(".exe") and len(game) <= 260:
             status["Game"] = game.replace("\\", "/").split("/")[-1]
@@ -323,10 +387,6 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         if not valid_hash(identity):
             abort(404)
         with database(root) as db:
-            policy = json.loads(read(db, "policy", "{}"))
-            allowed = policy.get("Videos", []) + [policy.get("Bank")]
-            if identity not in allowed:
-                abort(404)
             asset = db.execute("SELECT kind FROM assets WHERE id = ?", (identity,)).fetchone()
         if asset is None or not (root / "files" / identity).is_file():
             abort(404)
@@ -340,9 +400,20 @@ def validate_bank(path):
     import unicodedata
 
     count = 0
+    generic = False
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for number, row in enumerate(csv.reader(stream, strict=True), 1):
             row = [column.strip() for column in row]
+            if number==1 and row==["题目","答案"]:
+                generic=True
+                continue
+            if generic:
+                if len(row)!=2 or not 1<=len(row[0])<=100 or not 1<=len(row[1])<=60 or any(c in "\r\n\t" for col in row for c in col):
+                    raise ValueError(f"第 {number} 行需要题目、答案，题目最多 100 字，答案最多 60 字。")
+                count+=1
+                if count>5000:
+                    raise ValueError("题库最多 5000 条。")
+                continue
             if not row or (number == 1 and row == ["汉字", "拼音"]):
                 continue
             if len(row) != 2 or not 1 <= len(row[0]) <= 6 or not all("一" <= c <= "鿿" for c in row[0]):
@@ -364,7 +435,7 @@ def validate_bank(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="拼音休息站家长后台")
+    parser = argparse.ArgumentParser(description="学习休息站家长后台")
     parser.add_argument("--data", type=Path, default=Path(os.environ.get("LOCALAPPDATA", ".")) / "PinyinBreakParent")
     parser.add_argument("--address", default=local_ip())
     parser.add_argument("--listen")

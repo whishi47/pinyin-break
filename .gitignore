@@ -1,5 +1,9 @@
 # 本机生成文件
 __pycache__/
+target/
+*.local.py
+*.local.ps1
+*.local.cmd
 output/
 verification-*/
 *.log

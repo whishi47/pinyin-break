@@ -5,13 +5,13 @@ using System.Reflection;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("拼音休息站安装程序")]
-[assembly: AssemblyProduct("拼音休息站")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyTitle("学习休息站安装程序")]
+[assembly: AssemblyProduct("学习休息站")]
+[assembly: AssemblyVersion("2.3.0.0")]
 
 internal static class Setup
 {
-    private const string Name = "拼音休息站";
+    private const string Name = "学习休息站";
     private const string Product = "PinyinBreak";
     private const string ExeName = "PinyinBreak.exe";
     private const string SetupName = "Uninstall.exe";
@@ -32,11 +32,12 @@ internal static class Setup
             {
                 FinishCleanup(int.Parse(arguments[1]));
             }
-            else if (arguments.Length == 1 && arguments[0] == "/uninstall")
+            else if ((arguments.Length == 1 && arguments[0] == "/uninstall") ||
+                string.Equals(Application.ExecutablePath, Path.Combine(InstallDirectory, SetupName), StringComparison.OrdinalIgnoreCase))
             {
                 Uninstall();
             }
-            else if (MessageBox.Show("将拼音休息站安装到当前 Windows 账户？\n\n安装后会打开家长设置。",
+            else if (MessageBox.Show("将学习休息站安装到当前 Windows 账户？\n\n安装后会打开家长设置。",
                 Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 Install();
@@ -63,7 +64,7 @@ internal static class Setup
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             key.SetValue("DisplayName", Name);
-            key.SetValue("DisplayVersion", "1.3.0");
+            key.SetValue("DisplayVersion", "2.3.0");
             key.SetValue("InstallLocation", InstallDirectory);
             key.SetValue("DisplayIcon", app);
             key.SetValue("UninstallString", Quote(uninstaller) + " /uninstall");
@@ -77,16 +78,79 @@ internal static class Setup
     {
         Directory.CreateDirectory(directory);
         string app = Path.Combine(directory, ExeName);
-        using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(ExeName))
-        {
-            if (resource == null) throw new InvalidDataException("安装文件不完整，请重新获取安装包。");
-            using (var destination = File.Create(app + ".new")) resource.CopyTo(destination);
-        }
-        if (File.Exists(app)) File.Replace(app + ".new", app, null);
-        else File.Move(app + ".new", app);
         string uninstaller = Path.Combine(directory, SetupName);
-        if (!string.Equals(Application.ExecutablePath, uninstaller, StringComparison.OrdinalIgnoreCase))
-            File.Copy(Application.ExecutablePath, uninstaller, true);
+        string stage = Path.Combine(directory, Guid.NewGuid().ToString("N"));
+        string nextApp = stage + ".app";
+        string nextSetup = stage + ".setup";
+        string backup = stage + ".bak";
+        string target = app;
+        try
+        {
+            Assembly installer = Assembly.GetExecutingAssembly();
+            using (Stream resource = installer.GetManifestResourceStream(ExeName))
+            {
+                if (resource == null) throw new InvalidDataException("安装文件不完整，请重新获取安装包。");
+                using (var destination = new FileStream(nextApp, FileMode.CreateNew)) resource.CopyTo(destination);
+            }
+            target = uninstaller;
+            using (Stream source = File.OpenRead(installer.Location))
+            using (var destination = new FileStream(nextSetup, FileMode.CreateNew)) source.CopyTo(destination);
+
+            // 旧卸载文件可能被占用，先确认可以替换，再更新孩子端。
+            FileAttributes? previous = Publish(nextSetup, uninstaller, backup);
+            target = app;
+            try
+            {
+                Publish(nextApp, app, null);
+            }
+            catch
+            {
+                if (previous.HasValue)
+                {
+                    File.Replace(backup, uninstaller, null);
+                    File.SetAttributes(uninstaller, previous.Value);
+                }
+                else File.Delete(uninstaller);
+                throw;
+            }
+            File.Delete(backup);
+        }
+        catch (Exception error)
+        {
+            if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+            throw new IOException("无法更新 " + Path.GetFileName(target) + "。请退出托盘中的学习休息站，关闭其他安装和卸载窗口，"
+                + "再用原 Windows 账户从下载目录运行安装包。\n\n" + error.Message, error);
+        }
+        finally
+        {
+            File.Delete(nextApp);
+            File.Delete(nextSetup);
+        }
+    }
+
+    private static FileAttributes? Publish(string source, string destination, string backup)
+    {
+        if (!File.Exists(destination))
+        {
+            File.Move(source, destination);
+            return null;
+        }
+        FileAttributes attributes = File.GetAttributes(destination);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("安装目标为链接，请检查安装目录。");
+        // 旧版直接复制安装包，可能把来源文件的只读属性带到卸载程序。
+        bool readOnly = (attributes & FileAttributes.ReadOnly) != 0;
+        if (readOnly) File.SetAttributes(destination, attributes & ~FileAttributes.ReadOnly);
+        try
+        {
+            File.Replace(source, destination, backup);
+            return attributes;
+        }
+        catch
+        {
+            if (readOnly && File.Exists(destination)) File.SetAttributes(destination, attributes);
+            throw;
+        }
     }
 
     private static void CreateShortcut(string app)
@@ -100,6 +164,7 @@ internal static class Setup
         shortcut.Description = Name;
         shortcut.IconLocation = app + ",0";
         shortcut.Save();
+        File.Delete(Path.Combine(Path.GetDirectoryName(Shortcut), "拼音休息站.lnk"));
     }
 
     private static bool CanReplaceApplication()
@@ -114,7 +179,7 @@ internal static class Setup
                 catch (System.ComponentModel.Win32Exception) { continue; }
                 catch (InvalidOperationException) { continue; }
                 if (!string.Equals(executable, app, StringComparison.OrdinalIgnoreCase)) continue;
-                MessageBox.Show("请先通过任务栏通知区域的“退出”关闭拼音休息站，再运行安装或卸载程序。", Name);
+                MessageBox.Show("请先通过任务栏通知区域的“退出”关闭学习休息站，再运行安装或卸载程序。", Name);
                 return false;
             }
         }
@@ -123,11 +188,14 @@ internal static class Setup
 
     private static void Uninstall()
     {
-        if (MessageBox.Show("卸载拼音休息站？家长设置和用时记录会保留。",
+        if (MessageBox.Show("卸载学习休息站？家长设置和用时记录会保留。",
             Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes || !CanReplaceApplication())
             return;
         File.Delete(Path.Combine(InstallDirectory, ExeName));
-        if (Directory.Exists(Path.GetDirectoryName(Shortcut))) File.Delete(Shortcut);
+        if (Directory.Exists(Path.GetDirectoryName(Shortcut))) {
+            File.Delete(Shortcut);
+            File.Delete(Path.Combine(Path.GetDirectoryName(Shortcut),"拼音休息站.lnk"));
+        }
         using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true))
         {
             if (key != null) key.DeleteValue(Product, false);
