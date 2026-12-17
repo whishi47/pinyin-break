@@ -14,6 +14,7 @@ pub const CHAPTERS: usize = 122;
 pub const FOLDER: usize = 131;
 pub const LIBRARY: usize = 132;
 pub const USE_SHARED: usize = 133;
+pub const CHECK_UPDATE: usize = 135;
 pub const LIBRARY_LIST: usize = 231;
 pub const CHAPTER_UP: usize = 128;
 pub const CHAPTER_DOWN: usize = 129;
@@ -211,6 +212,8 @@ pub struct Panel {
     pub quit: bool,
     pub page: usize,
     pub pending: Option<(mpsc::Receiver<Result<String>>, bool)>,
+    pub update_check: Option<mpsc::Receiver<Result<cloud::ReleaseInfo>>>,
+    pub update_download: Option<mpsc::Receiver<Result<std::path::PathBuf>>>,
     pub imports: Vec<model::UploadAsset>,
     pub bank_imported: bool,
     library: Vec<model::SharedAsset>,
@@ -254,6 +257,8 @@ impl Panel {
             library: s.library.clone(),
             page: DEVICE,
             pending: None,
+            update_check: None,
+            update_download: None,
             state: String::new(),
             digits: paint::font((23.0 * scale).round() as i32, true),
             hwnd,
@@ -404,6 +409,13 @@ impl Panel {
             }
             p.button(FOLDER, "导入文件夹", 499, 503, 178);
             p.add("STATIC", "", ERROR, 304, 585, 570, 40, 0);
+            p.button(
+                CHECK_UPDATE,
+                &format!("检查更新 v{}", env!("CARGO_PKG_VERSION")),
+                304,
+                650,
+                176,
+            );
             p.button(CANCEL, "取消", 604, 650, 112);
             p.button(SAVE, "保存设置", 730, 650, 142);
             p.status(s, false);

@@ -47,9 +47,10 @@ fn request_stream(
         .parse()?;
     let fingerprint = fields.next().context("证书无效")?;
     let token = fields.next().context("配对信息无效")?;
+    let public_route = path == "/pair" || path == "/release" || path == "/download/setup";
     ensure!(
         fields.next().is_none()
-            && (if path == "/pair" {
+            && (if public_route {
                 token.is_empty()
             } else {
                 token.len() == 43
@@ -59,7 +60,7 @@ fn request_stream(
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
         "配对信息无效"
     );
-    let timeout = Duration::from_secs(if path.starts_with("/files/") { 30 } else { 10 });
+    let timeout = Duration::from_secs(if path.starts_with("/files/") || path == "/download/setup" { 30 } else { 10 });
     let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .context("无法连接服务器，请检查孩子电脑的网络和 TCP 8766 端口")?;
     tcp.set_read_timeout(Some(timeout))?;
@@ -107,7 +108,7 @@ fn request_stream(
     ensure!(response.parse(&head)?.is_complete(), "服务器响应不完整");
     match response.code {
         Some(200) => (),
-        Some(301 | 302 | 303 | 307 | 308) if path.starts_with("/files/") => {
+        Some(301 | 302 | 303 | 307 | 308) if path.starts_with("/files/") || path == "/download/setup" => {
             let location = response
                 .headers
                 .iter()
@@ -650,9 +651,108 @@ pub fn exchange(
     Ok(update)
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub download_path: String,
+}
+
+pub fn parse_version(v: &str) -> Vec<u32> {
+    v.trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+pub fn is_newer_version(remote: &str, local: &str) -> bool {
+    let r = parse_version(remote);
+    let l = parse_version(local);
+    let len = r.len().max(l.len());
+    for i in 0..len {
+        let rv = *r.get(i).unwrap_or(&0);
+        let lv = *l.get(i).unwrap_or(&0);
+        if rv != lv {
+            return rv > lv;
+        }
+    }
+    false
+}
+
+pub fn check_release(server: &str) -> Result<ReleaseInfo> {
+    let mut bytes = Vec::new();
+    request(server.trim(), "/release", &[], &mut bytes, 32768)?;
+    let info: ReleaseInfo = serde_json::from_slice(&bytes).context("版本清单格式无效")?;
+    ensure!(!info.version.trim().is_empty(), "服务器未返回有效版本号");
+    ensure!(
+        info.sha256.len() == 64 && info.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "服务器未返回有效的安装包安全校验码"
+    );
+    Ok(info)
+}
+
+pub fn download_release(server: &str, info: &ReleaseInfo) -> Result<std::path::PathBuf> {
+    let route = if info.download_path.starts_with('/') {
+        info.download_path.as_str()
+    } else {
+        "/download/setup"
+    };
+    let clean_ver: String = info
+        .version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+        .collect();
+    let base = std::env::temp_dir().join(format!(
+        "PinyinBreak-Update-{}.exe",
+        if clean_ver.is_empty() { "latest" } else { &clean_ver }
+    ));
+    let part = base.with_extension("exe.part");
+    let _ = fs::remove_file(&part);
+    let result = request(
+        server.trim(),
+        route,
+        &[],
+        fs::File::create(&part)?,
+        64 * 1024 * 1024,
+    );
+    if let Err(err) = result {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    if !correct(&part, &info.sha256.to_ascii_lowercase()) {
+        let _ = fs::remove_file(&part);
+        anyhow::bail!("安装包 SHA-256 校验失败，已中止更新以保障电脑安全");
+    }
+    let _ = fs::remove_file(&base);
+    fs::rename(&part, &base)?;
+    Ok(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_semver_versions_correctly() {
+        assert!(is_newer_version("2.4.1", "2.4.0"));
+        assert!(is_newer_version("v2.10.0", "2.4.9"));
+        assert!(is_newer_version("3.0.0", "2.9.9"));
+        assert!(!is_newer_version("2.4.0", "2.4.0"));
+        assert!(!is_newer_version("2.3.9", "2.4.0"));
+    }
 
     #[test]
     fn parses_oss_cdn_redirect_urls() {

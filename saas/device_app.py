@@ -9,6 +9,7 @@ from flask import Flask, abort, g, jsonify, redirect, request, send_file
 
 from .config import Config
 from .db import Database, utcnow
+from .release import get_release_manifest
 from .services import (
     begin_device_transfer,
     consume_pair_code,
@@ -28,7 +29,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
     def authenticate_device():
         if request.endpoint != "device_upload" and (request.content_length or 0) > 4096:
             abort(413)
-        if request.endpoint in ("enroll", "health"):
+        if request.endpoint in ("enroll", "health", "release_info", "download_setup_installer"):
             return
         auth_header = request.headers.get("Authorization", "")
         if not auth_header.startswith("Bearer "):
@@ -54,6 +55,21 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
     @device.get("/health")
     def health():
         return jsonify(ok=True)
+
+    @device.get("/release")
+    def release_info():
+        manifest = get_release_manifest(config)
+        if not manifest["Sha256"]:
+            abort(404)
+        return jsonify(manifest)
+
+    @device.get("/download/setup")
+    def download_setup_installer():
+        if config.installer_url:
+            return redirect(config.installer_url, code=302)
+        if not config.installer_path.is_file():
+            abort(404)
+        return send_file(config.installer_path, mimetype="application/octet-stream", conditional=True)
 
     @device.post("/pair")
     def enroll():

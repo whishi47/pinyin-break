@@ -34,6 +34,7 @@ from .plans import (
     generate_license_keys,
     redeem_license_key,
 )
+from .release import get_release_manifest
 from .services import (
     build_device_snapshot,
     create_pair_code,
@@ -255,6 +256,11 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
     @app.get("/api/v1/me")
     def api_v1_me():
         return jsonify(ok=True, **_serialize_user_me())
+
+    @app.get("/api/v1/release")
+    def api_v1_release():
+        manifest = get_release_manifest(config)
+        return jsonify(ok=True, release=manifest)
 
     @app.post("/api/v1/auth/login")
     def api_v1_login():

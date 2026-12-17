@@ -488,4 +488,17 @@ def test_storage_addon_activates_base_and_pagination_and_transfer_online(tmp_pat
     assert k_page["ok"] is True and k_page["total"] >= 1
     assert u_page["ok"] is True and u_page["total"] >= 2
 
+    # Release manifest & unauthenticated child self-update download endpoints work with valid SHA-256
+    rel = dev_client.get("/release")
+    assert rel.status_code == 200
+    rel_data = rel.get_json()
+    assert rel_data["Version"] == "2.4.0"
+    assert len(rel_data["Sha256"]) == 64 and rel_data["Size"] > 0
+    dl_exe = dev_client.get("/download/setup")
+    assert dl_exe.status_code == 200
+    assert hashlib.sha256(dl_exe.data).hexdigest() == rel_data["Sha256"]
+
+    web_rel = parent.get("/api/v1/release").get_json()
+    assert web_rel["ok"] is True and web_rel["release"]["Version"] == "2.4.0"
+
 

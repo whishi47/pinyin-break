@@ -654,11 +654,131 @@ impl App {
             SetFocus(p.item(PIN));
         }
     }
+    unsafe fn update_result(&mut self) {
+        let current_ver = env!("CARGO_PKG_VERSION");
+        let default_label = format!("检查更新 v{current_ver}");
+        if let Some(p) = self.panel.as_mut() {
+            if let Some(rx) = &p.update_check {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(_) => {
+                        p.update_check = None;
+                        p.set(CHECK_UPDATE, &default_label);
+                        p.set(ERROR, "检查更新中断，请稍后重试");
+                    }
+                    Ok(Err(e)) => {
+                        p.update_check = None;
+                        p.set(CHECK_UPDATE, &default_label);
+                        p.set(ERROR, &format!("检查更新失败：{e}"));
+                    }
+                    Ok(Ok(info)) => {
+                        p.update_check = None;
+                        p.set(CHECK_UPDATE, &default_label);
+                        let short_sha = &info.sha256[..16.min(info.sha256.len())];
+                        if !cloud::is_newer_version(&info.version, current_ver) {
+                            let msg = format!(
+                                "当前已是最新安全版本 v{current_ver}。\n\n已通过服务器证书指纹安全验证。\n最新校验码：{short_sha}…"
+                            );
+                            MessageBoxW(
+                                p.hwnd,
+                                wide(&msg).as_ptr(),
+                                wide("学习休息站 · 检查更新").as_ptr(),
+                                MB_OK | MB_ICONINFORMATION,
+                            );
+                        } else {
+                            let size_mb = info.size as f64 / (1024.0 * 1024.0);
+                            let notes = if info.notes.is_empty() {
+                                "包含安全优化与体验改进。"
+                            } else {
+                                info.notes.as_str()
+                            };
+                            let msg = format!(
+                                "发现新的安全版本：v{}（当前 v{current_ver}）\n\n更新说明：{notes}\n安装包大小：{size_mb:.2} MB\nSHA-256：{short_sha}…\n\n是否立即下载并自动更新？（将强制校验 SHA-256 完整性，并保留现有配对和设置）",
+                                info.version
+                            );
+                            if MessageBoxW(
+                                p.hwnd,
+                                wide(&msg).as_ptr(),
+                                wide("发现新版本 · 学习休息站").as_ptr(),
+                                MB_YESNO | MB_ICONINFORMATION,
+                            ) == IDYES
+                            {
+                                p.set(CHECK_UPDATE, "正在下载更新…");
+                                p.set(ERROR, "正在从安全通道下载并校验新版安装包…");
+                                let (tx, rx) = mpsc::channel();
+                                p.update_download = Some(rx);
+                                let server = self.server.clone();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(cloud::download_release(&server, &info));
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let downloaded = if let Some(p) = self.panel.as_mut() {
+            if let Some(rx) = &p.update_download {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(_) => {
+                        p.update_download = None;
+                        p.set(CHECK_UPDATE, &default_label);
+                        p.set(ERROR, "下载更新中断，请重试");
+                        None
+                    }
+                    Ok(Err(e)) => {
+                        p.update_download = None;
+                        p.set(CHECK_UPDATE, &default_label);
+                        p.set(ERROR, &format!("更新失败：{e}"));
+                        None
+                    }
+                    Ok(Ok(path)) => {
+                        p.update_download = None;
+                        Some(path)
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(exe_path) = downloaded {
+            self.persist();
+            match std::process::Command::new(&exe_path).arg("/silent").spawn() {
+                Ok(_) => {
+                    self.panel.take();
+                    self.running = false;
+                }
+                Err(e) => {
+                    if let Some(p) = self.panel.as_mut() {
+                        p.set(CHECK_UPDATE, &default_label);
+                        p.set(ERROR, &format!("启动安装程序失败：{e}"));
+                    }
+                }
+            }
+        }
+    }
     unsafe fn control(&mut self, id: usize) {
         let Some(panel) = self.panel.as_mut() else {
             return;
         };
         if panel.pending.is_some() {
+            return;
+        }
+        if !panel.auth && id == CHECK_UPDATE {
+            if panel.update_check.is_some() || panel.update_download.is_some() {
+                return;
+            }
+            panel.set(ERROR, "");
+            panel.set(CHECK_UPDATE, "正在检查…");
+            let (tx, rx) = mpsc::channel();
+            panel.update_check = Some(rx);
+            let server = self.server.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(cloud::check_release(&server));
+            });
             return;
         }
         if !panel.auth && (id == CONNECT || (id == SAVE && !panel.get(PAIR).trim().is_empty())) {
@@ -875,6 +995,7 @@ impl App {
         let fg = GetForegroundWindow();
         self.playing = !self.s.practice_required && matches_game(fg, &self.s.settings);
         self.pair_result();
+        self.update_result();
         self.sync();
         if self.s.due() {
             self.s.start()

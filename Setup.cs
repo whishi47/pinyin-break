@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("学习休息站安装程序")]
 [assembly: AssemblyProduct("学习休息站")]
-[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
 
 internal static class Setup
 {
