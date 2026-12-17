@@ -18,13 +18,41 @@ $appSources = 'Rules.cs', 'Program.cs', 'Dashboard.cs', 'Cover.cs', 'LessonSetti
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if (-not $Verify -and -not $VerifyParent) {
-        if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'target/release' }
-        cargo build --locked --release
-        if ($LASTEXITCODE -ne 0) { throw 'Rust child build failed.' }
-        [void](New-Item -ItemType Directory -Path $OutputDirectory -Force)
-        $installer = Join-Path $OutputDirectory 'PinyinBreak-Rust-Setup.exe'
-        & $compiler @switches /target:winexe /platform:x64 /optimize+ /win32icon:PinyinBreak.ico /resource:target/release/PinyinBreak.exe,PinyinBreak.exe "/out:$installer" /r:Microsoft.CSharp.dll Setup.cs
-        if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+        $assets = Join-Path $PSScriptRoot 'assets'
+        $cli = Join-Path $PSScriptRoot 'target/cli210'
+        $previousPath = $env:PATH
+        Push-Location -LiteralPath (Join-Path $PSScriptRoot 'child-tauri')
+        try {
+            if (Test-Path -LiteralPath "$cli/cargo-tauri.exe") { $env:PATH = "$cli;$previousPath" }
+            if ((cargo tauri --version) -ne 'tauri-cli 2.10.1') {
+                throw 'Install the matching NSIS template toolchain: cargo install tauri-cli --version 2.10.1 --locked'
+            }
+            if (-not (Test-Path -LiteralPath 'node_modules/.bin/vite.cmd')) {
+                npm ci --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+            }
+            $version = (Get-Content -Raw -Encoding UTF8 src-tauri/tauri.conf.json | ConvertFrom-Json).version
+            cargo tauri build --bundles nsis -- --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+            $package = Get-Item -LiteralPath "src-tauri/target/release/bundle/nsis/PinyinBreak_${version}_x64-setup.exe"
+            $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $meta = [ordered]@{
+                version = $version
+                notes = '新版家长设置与全屏学习界面，支持视频离座暂停、共享素材缓存和当前用户静默升级，保留原有配对和学习进度。'
+                sha256 = $hash
+                size = $package.Length
+            }
+            Copy-Item -LiteralPath $package.FullName -Destination "$assets/PinyinBreak-Setup.exe"
+            [IO.File]::WriteAllText("$assets/release.json", ($meta | ConvertTo-Json) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+            Write-Host "PinyinBreak $version SHA-256 $hash"
+        } finally {
+            $env:PATH = $previousPath
+            Pop-Location
+        }
+        if ($OutputDirectory) {
+            [void](New-Item -ItemType Directory -Path $OutputDirectory -Force)
+            Copy-Item -LiteralPath "$assets/PinyinBreak-Setup.exe", "$assets/release.json" -Destination $OutputDirectory
+        }
     } elseif ($VerifyParent) {
         & $compiler @switches /target:exe /platform:x64 /main:RemoteVerify /out:RemoteVerify.exe @appReferences @metadata @facades @wpf @appSources RemoteVerify.cs
         if ($LASTEXITCODE -ne 0) { throw 'Remote verification build failed.' }

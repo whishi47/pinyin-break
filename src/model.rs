@@ -193,7 +193,7 @@ pub struct ChapterProgress {
     pub position: u64,
     pub completed: bool,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Session {
     pub pending_uploads: Vec<UploadAsset>,
@@ -275,6 +275,54 @@ impl Session {
             fs::copy(&file, dir.join("session.xml.bak"))?;
         }
         fs::rename(tmp, file)?;
+        Ok(())
+    }
+    /// 将导入的题库转换为云端约定的 CSV，原始视频只记录路径等待后台补传。
+    pub fn queue_imports(
+        &mut self,
+        dir: &Path,
+        mut imports: Vec<UploadAsset>,
+        bank_imported: bool,
+    ) -> Result<()> {
+        let next = &self.settings;
+        if bank_imported {
+            let folder = dir.join("Outbox");
+            std::fs::create_dir_all(&folder)?;
+            let file = folder.join(format!("bank-{}.csv", rand::random::<u64>()));
+            let mut writer = csv::Writer::from_path(&file)?;
+            let pinyin = next.subject == "Pinyin";
+            writer.write_record(if pinyin {
+                ["汉字", "拼音"]
+            } else {
+                ["题目", "答案"]
+            })?;
+            for line in &next.question_bank.rows {
+                writer
+                    .write_record([&line.text, if pinyin { &line.pinyin } else { &line.answer }])?;
+            }
+            writer.flush()?;
+            imports.push(UploadAsset {
+                id: String::new(),
+                file: file.to_string_lossy().into_owned(),
+                name: format!(
+                    "{}题库.csv",
+                    SUBJECTS
+                        .iter()
+                        .find(|(id, _)| *id == next.subject)
+                        .ok_or_else(|| anyhow::anyhow!("学习科目无效"))?
+                        .1
+                ),
+            });
+        }
+        for item in imports {
+            if !self
+                .pending_uploads
+                .iter()
+                .any(|p| p.file == item.file && p.name == item.name)
+            {
+                self.pending_uploads.push(item);
+            }
+        }
         Ok(())
     }
     pub fn total(&self) -> u64 {

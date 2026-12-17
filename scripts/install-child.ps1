@@ -6,32 +6,13 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $repoRoot 'assets\PinyinBreak-Setup.exe'
-$installDir = Join-Path $env:LOCALAPPDATA 'Programs\PinyinBreak'
-$startMenuDir = [Environment]::GetFolderPath('Programs')
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PinyinBreak'
-
-if (-not (Test-Path $installer)) {
-    throw "Installer not found: $installer"
+$release = Get-Content -LiteralPath (Join-Path $repoRoot 'assets\release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $release.sha256 -or (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $release.sha256) {
+    throw 'Installer SHA-256 mismatch'
 }
 
-Write-Host "[1/4] Stopping any running old PinyinBreak processes..."
-Get-Process -Name 'PinyinBreak' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 800
-
-Write-Host "[2/4] Removing old installation files, shortcuts, and uninstall registry..."
-if (Test-Path $installDir) {
-    Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
-}
-foreach ($lnk in @('学习休息站.lnk', '拼音休息站.lnk')) {
-    $p = Join-Path $startMenuDir $lnk
-    if (Test-Path $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
-}
-Remove-ItemProperty -Path $runKey -Name 'PinyinBreak' -ErrorAction SilentlyContinue
-if (Test-Path $uninstallKey) {
-    Remove-Item -Path $uninstallKey -Recurse -Force -ErrorAction SilentlyContinue
-}
-
+# 保留旧版 state.json 清理开关，当前 XML 配对由家长在设置中管理。
 if ($ResetPairing) {
     $dataDir = Join-Path $env:LOCALAPPDATA 'PinyinBreak'
     $stateFile = Join-Path $dataDir 'state.json'
@@ -44,17 +25,15 @@ if ($ResetPairing) {
     }
 }
 
-Write-Host "[3/4] Installing new PinyinBreak silently from $installer..."
-$proc = Start-Process -FilePath $installer -ArgumentList '/silent' -Wait -PassThru
+# 由 NSIS 读取已安装目录，避免删除原有自启动项、用户选择的路径与升级依据。
+$proc = Start-Process -FilePath $installer -ArgumentList '/S', '/R' -PassThru -WindowStyle Hidden
+$proc.WaitForExit()
 if ($proc.ExitCode -ne 0) {
     throw "Silent install failed with exit code $($proc.ExitCode)"
 }
-
-Write-Host "[4/4] Verifying installed binary..."
-$installedExe = Join-Path $installDir 'PinyinBreak.exe'
-if (-not (Test-Path $installedExe)) {
-    throw "Installation verification failed: $installedExe does not exist."
+$installed = Get-ItemProperty -LiteralPath $uninstallKey
+$installedExe = Join-Path $installed.InstallLocation.Trim('"') 'PinyinBreak.exe'
+if ($installed.DisplayVersion -ne $release.version -or -not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+    throw "Installation verification failed: $installedExe"
 }
-$info = Get-Item -LiteralPath $installedExe
-Write-Host "Installed successfully: $($info.FullName) ($($info.Length) bytes)"
-Write-Host "Done! The new PinyinBreak settings window has been launched for pairing."
+Write-Host "Installed PinyinBreak $($release.version) at $installedExe"

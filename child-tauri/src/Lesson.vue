@@ -1,0 +1,205 @@
+<script setup>
+import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
+import { Lock, VideoCamera, Reading } from '@element-plus/icons-vue'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+const q = ref(null),
+  typed = ref(''),
+  field = ref(),
+  pin = ref(''),
+  emergency = ref(false)
+const busy = ref(false),
+  feedback = ref(''),
+  ok = ref(true),
+  error = ref(''),
+  serial = ref(0)
+const command = (action, value = null) => invoke('lesson', { action, value })
+// 追加题目后进度分母以本轮新目标为准。
+const progress = computed(() => Math.round((100 * q.value.done) / q.value.total))
+const clock = (ms) =>
+  [Math.floor((ms || 0) / 60000), Math.floor((ms || 0) / 1000) % 60]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':')
+let stop
+/** 每轮结束清空临时输入，视频事件只更新展示内容。 */
+function render(next) {
+  if (!next || !q.value) {
+    typed.value = pin.value = feedback.value = error.value = ''
+    emergency.value = false
+  }
+  const focus = next?.mode === 'Typing' && q.value?.mode !== 'Typing'
+  q.value = next
+  if (focus) nextTick(() => field.value?.focus())
+}
+/** 提交给 Rust 判定，避免前端直接写入进度或结束状态。 */
+async function submit(action, value) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const result = await command(action, value)
+    if (action === 'emergency') {
+      emergency.value = value
+      error.value = pin.value = ''
+      if (!value) nextTick(() => field.value?.focus())
+    } else if (action !== 'rate') {
+      render(result.question)
+      typed.value = ''
+      feedback.value = result.message
+      ok.value = result.correct
+      serial.value++
+      nextTick(() => field.value?.focus())
+    }
+  } catch (e) {
+    if (emergency.value) {
+      error.value = String(e)
+      pin.value = ''
+    } else {
+      ok.value = false
+      feedback.value = String(e)
+    }
+  } finally {
+    busy.value = false
+  }
+}
+function answer() {
+  if (typed.value.trim()) submit('answer', typed.value)
+}
+function shortcut(event) {
+  // 输入法候选、PIN 和长按键不能触发答题。
+  if (!q.value || emergency.value || event.repeat || event.isComposing) return
+  if (q.value.mode === 'Choice') {
+    if (q.value.reading && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault()
+      submit('begin')
+    } else if (!q.value.reading && /^[1-4a-d]$/i.test(event.key)) {
+      submit('choose', 'abcd1234'.indexOf(event.key.toLowerCase()) % 4)
+    }
+  }
+}
+onMounted(async () => {
+  stop = await listen('study', ({ payload }) => render(payload))
+  render(await command('read'))
+  window.addEventListener('keydown', shortcut)
+})
+onUnmounted(() => {
+  stop?.()
+  window.removeEventListener('keydown', shortcut)
+})
+</script>
+
+<template>
+  <div class="study" v-if="q" :class="{ cinema: q.mode === 'Video' }">
+    <div v-if="q.mode !== 'Video'" class="studyhead row">
+      <el-icon><Reading /></el-icon><b>{{ q.subject || '学习练习' }}</b>
+      <div class="grow" />
+      <el-progress :percentage="progress" :show-text="false" color="#14846f" :stroke-width="10" />
+      <b>{{ q.done }} / {{ q.total }}</b>
+    </div>
+    <section v-if="q.mode === 'Typing'" class="practice box">
+      <p>{{ q.pinyin ? '输入高亮汉字的拼音，ü 用 v 代替' : '想一想，再输入你的答案' }}</p>
+      <div v-if="q.pinyin" class="han">
+        <div v-for="(char, i) in [...q.text]" :key="i" :class="{ current: i === q.index, done: i < q.index }">
+          <small>{{ i === q.index && typed ? typed : q.sounds[i] }}</small
+          >{{ char }}
+        </div>
+      </div>
+      <h1 v-else>{{ q.text }}</h1>
+      <form class="row" @submit.prevent="answer">
+        <input
+          ref="field"
+          v-model="typed"
+          autofocus
+          autocomplete="off"
+          :maxlength="q.pinyin ? 6 : 60"
+          :placeholder="q.pinyin ? '输入拼音' : '输入答案'"
+          @keydown.space="q.pinyin && ($event.preventDefault(), answer())"
+        />
+        <el-button native-type="submit" type="primary" size="large" :disabled="!typed.trim() || busy"
+          >提交答案</el-button
+        >
+      </form>
+      <p class="feedback" :key="serial" :class="{ wrong: !ok }">{{ feedback || '按回车键提交' }}</p>
+    </section>
+    <div v-else-if="q.mode === 'Choice'" class="choice">
+      <article class="box">
+        <strong>第 {{ q.article.number }} / {{ q.article.total }} 课</strong>
+        <h2>{{ q.article.title }}</h2>
+        <p>{{ q.article.text }}</p>
+      </article>
+      <section class="box">
+        <template v-if="q.reading"
+          ><h2>先读一读左侧短文</h2>
+          <p>读完再答题。答题时可以随时回顾短文。</p>
+          <el-button type="primary" size="large" @click="submit('begin')">读完了，开始答题</el-button></template
+        >
+        <template v-else>
+          <h2>{{ q.text }}</h2>
+          <button
+            v-for="(option, i) in q.options"
+            :key="option"
+            class="option"
+            :disabled="busy"
+            @click="submit('choose', i)"
+          >
+            <b>{{ 'ABCD'[i] }}</b
+            >{{ option }}
+          </button>
+          <div class="feedback" :key="serial" :class="{ wrong: !ok }">{{ feedback }}</div>
+        </template>
+        <p>错题稍后重考，每错 3 次加 1 题。<br />本轮答错 {{ q.wrong }} 次，已加 {{ q.added }} 题。</p>
+      </section>
+    </div>
+    <template v-else-if="q.video">
+      <div class="studyhead row">
+        <el-icon><VideoCamera /></el-icon>{{ q.video.message }}
+        <div class="grow" />
+        {{ q.text }}
+      </div>
+      <h2 v-if="!q.video.playing">{{ q.video.message }}</h2>
+      <div class="transport row">
+        <span>{{ clock(q.video.position) }} / {{ clock(q.video.duration) }}</span>
+        <el-progress
+          class="grow"
+          :show-text="false"
+          :percentage="q.video.duration ? (100 * q.video.position) / q.video.duration : 0"
+        />
+        <button
+          v-for="r in [100, 125, 150]"
+          :key="r"
+          :class="{ active: q.video.rate === r }"
+          @click="submit('rate', r)"
+        >
+          {{ r / 100 }}×
+        </button>
+      </div>
+    </template>
+    <div v-if="q.saveError" class="warning">保存失败，请家长检查磁盘空间</div>
+    <button class="rescue row" @click="submit('emergency', true)">
+      <el-icon><Lock /></el-icon>家长紧急解锁
+    </button>
+    <el-dialog
+      :model-value="emergency"
+      title="家长紧急解锁"
+      width="390px"
+      :show-close="false"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+      destroy-on-close
+    >
+      <el-input
+        v-model="pin"
+        autofocus
+        maxlength="12"
+        type="password"
+        placeholder="请输入家长 PIN"
+        @keyup.enter="submit('unlock', pin)"
+      />
+      <p class="wrong">{{ error }}</p>
+      <template #footer
+        ><el-button @click="submit('emergency', false)">继续学习</el-button
+        ><el-button type="primary" :loading="busy" @click="submit('unlock', pin)">结束本轮</el-button></template
+      >
+    </el-dialog>
+  </div>
+</template>

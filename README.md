@@ -2,7 +2,9 @@
 
 Windows Rust 孩子端配合家长后台，按指定程序的前台使用时长安排学习任务。
 
-## 当前本地版本 2.3
+## Windows 孩子端 v3.0.0
+
+[安装包](assets/PinyinBreak-Setup.exe) · [发布清单](assets/release.json) · [构建与验收记录](docs/child-v3.md)
 
 - 中文拼音逐字练习，内置 528 条词句题库，支持自定义 CSV / TSV 扩展。
 - 数学、英语和通用问答，支持中文、英文、数字和带空格的短句答案。
@@ -26,16 +28,11 @@ Windows Rust 孩子端配合家长后台，按指定程序的前台使用时长�
 
 ## 开发与测试
 
-- src/ 是当前 Rust 孩子端。Setup.cs 是 Windows 安装程序。
-- parent.py、parent.html、assets/ 是本地家长后台。
-- Program.cs 等 C# 文件保留旧版本参考。
-- Windows MSVC Rust 工具链、Windows SDK 和 .NET Framework 编译安装程序。
-- build.ps1 构建孩子端与安装包。
-- Rust 定向测试在独立 Windows 桌面运行原生窗口，覆盖计时、全屏、答案判定、进度恢复、PIN 和视频。
-- verify_parent.py 使用临时数据库及本地 HTTPS 服务验证上传、发布、配对和同步。
-
-2.3 已完成本机全量测试并构建新版 Windows 安装包（`assets/PinyinBreak-Setup.exe`）。
+- Windows 孩子端入口位于 `child-tauri/`，使用 Tauri 2、Vue 3、Element Plus 和 Vite。
+- `src/` 提供共享 Rust 业务逻辑和旧版回归测试。`Setup.cs` 等 C# 文件保留作历史参考。
+- 在 Windows x64 开发者 PowerShell 中执行 `cargo test --locked` 验证核心逻辑，执行 `.\build.ps1` 构建并更新 `assets/` 中的安装包和清单。
+- `saas/` 是多租户家长后台。`parent.py` 和 `parent.html` 是本地家长后台，`verify_parent.py` 用于本地 HTTPS 集成验证。
 
 ## 商业版规划
 
-见商业版规划.md。当前后台按单家庭使用，商业授权和多家庭管理尚未实现。
+见商业版规划.md。单家庭版的规划记录与 `saas/` 的现行实现分别维护。

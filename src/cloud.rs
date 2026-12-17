@@ -353,7 +353,7 @@ fn evict_unused_cache(dir: &Path, keep_ids: &[String], needed_bytes: u64) {
     }
 }
 
-fn asset(code: &str, dir: &Path, id: &str, ext: &str) -> Result<String> {
+fn asset(code: &str, dir: &Path, id: &str, ext: &str, keep: &[String]) -> Result<String> {
     ensure!(
         id.len() == 64 && id.bytes().all(|x| x.is_ascii_hexdigit()),
         "素材编号无效"
@@ -361,7 +361,7 @@ fn asset(code: &str, dir: &Path, id: &str, ext: &str) -> Result<String> {
     let path = dir.join(format!("{id}.{ext}"));
     if !correct(&path, id) {
         let limit = if ext == "csv" { 2 } else { 512 };
-        evict_unused_cache(dir, &[id.to_string()], if ext == "csv" { 2 * 1024 * 1024 } else { 64 * 1024 * 1024 });
+        evict_unused_cache(dir, keep, if ext == "csv" { 2 * 1024 * 1024 } else { 64 * 1024 * 1024 });
         let tmp = path.with_extension("part");
         let result = request(
             code,
@@ -418,6 +418,91 @@ pub struct Update {
     pub policy: Option<Policy>,
     pub command: Option<Command>,
 }
+impl Session {
+    /// 延续旧版的计划版本与命令去重规则，编辑期间推迟覆盖本机配置。
+    pub fn apply_update(&mut self, update: Update, editing: bool) {
+        for uploaded in &update.uploaded {
+            if let Some(shared) = update.library.iter().find(|asset| asset.id == uploaded.id) {
+                // 低磁盘或并发清理导致缓存缺失时保留原始文件。
+                if shared.file.is_empty() || !Path::new(&shared.file).is_file() {
+                    continue;
+                }
+                for file in &mut self.settings.video_paths.files {
+                    if *file == uploaded.file {
+                        *file = shared.file.clone();
+                    }
+                }
+                for chapter in &mut self.chapters {
+                    if chapter.file == uploaded.file {
+                        chapter.file = shared.file.clone();
+                    }
+                }
+                if self.active_video == uploaded.file {
+                    self.active_video = shared.file.clone();
+                }
+                self
+                    .settings
+                    .video_titles
+                    .retain(|title| title.file != uploaded.file);
+                if shared.kind == "video" {
+                    self.settings.video_titles.push(VideoTitle {
+                        file: shared.file.clone(),
+                        name: shared.name.clone(),
+                    });
+                }
+            }
+        }
+        self.pending_uploads.retain(|p| {
+            !update
+                .uploaded
+                .iter()
+                .any(|done| done.file == p.file && done.name == p.name)
+        });
+        self.library = update.library;
+        self.transfer_error = update.transfer_error;
+        if let Some(policy) = update.policy.filter(|p| {
+            !self.practice_required && !editing && p.revision > self.remote_revision
+        }) {
+            let settings = &mut self.settings;
+            settings.limit_minutes = policy.minutes;
+            settings.practice_length = policy.practice_length;
+            settings.lesson_mode = policy.mode;
+            settings.subject = policy.subject;
+            settings.selected_tasks = policy.tasks;
+            settings.question_bank = policy.questions;
+            settings.video_titles = policy
+                .videos
+                .iter()
+                .zip(policy.video_names.iter())
+                .map(|(file, name)| VideoTitle {
+                    file: file.clone(),
+                    name: name.clone(),
+                })
+                .collect();
+            settings.video_paths.files = policy.videos;
+            self.remote_revision = policy.revision;
+        }
+        self.apply_command(update.command);
+    }
+
+    /// 远程解锁不能等待视频下载，命令按服务端序号只执行一次。
+    pub fn apply_command(&mut self, command: Option<Command>) {
+        if let Some(cmd) = command.filter(|c| {
+            c.id > self.last_remote_command
+                && c.expires > chrono::Utc::now().timestamp() as f64
+                && (c.action != "start" || !self.settings.pin_hash.is_empty())
+        }) {
+            self.last_remote_command = cmd.id;
+            if cmd.action == "release" && self.practice_required {
+                self.finish()
+            }
+            if cmd.action == "start" {
+                self.start()
+            }
+        }
+    }
+}
+
 pub fn status(s: &Session, playing: bool) -> Vec<u8> {
     json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,
 "Game":Path::new(&s.settings.game_path).file_name().unwrap_or_default().to_string_lossy(),
@@ -427,6 +512,13 @@ pub fn status(s: &Session, playing: bool) -> Vec<u8> {
     .to_string()
     .into_bytes()
 }
+/// 心跳独立于素材传输，下载较大文件时仍能接收家长指令。
+pub fn heartbeat(code: &str, payload: &[u8]) -> Result<Update> {
+    let mut bytes = Vec::new();
+    request(code, "/sync", payload, &mut bytes, 65536)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn sync(
     code: &str,
     payload: &[u8],
@@ -434,9 +526,10 @@ pub fn sync(
     revision: u64,
     studying: bool,
 ) -> Result<Update> {
-    let mut bytes = Vec::new();
-    request(code, "/sync", payload, &mut bytes, 65536)?;
-    let mut update: Update = serde_json::from_slice(&bytes)?;
+    prepare_policy(heartbeat(code, payload)?, code, dir, revision, studying, &[])
+}
+
+fn prepare_policy(mut update: Update, code: &str, dir: &Path, revision: u64, studying: bool, keep: &[String]) -> Result<Update> {
     update.policy = update.policy.filter(|p| !studying && p.revision > revision);
     if let Some(p) = &mut update.policy {
         ensure!(
@@ -468,12 +561,16 @@ pub fn sync(
             "学习科目无效"
         );
         fs::create_dir_all(dir)?;
+        // 本轮分批下载时同时保护正在使用的章节和新计划已下载的部分。
+        let mut protected = keep.to_vec();
+        protected.extend(p.videos.iter().cloned());
+        protected.push(p.bank.clone());
         if !p.bank.is_empty() {
             ensure!(
                 p.subject != "WorkBuddy",
                 "AI 启蒙使用内置阅读选择题课程，不能指定 CSV 题库"
             );
-            p.questions = parse(&fs::read(asset(code, dir, &p.bank, "csv")?)?, b',')?;
+            p.questions = parse(&fs::read(asset(code, dir, &p.bank, "csv", &protected)?)?, b',')?;
             ensure!(
                 p.questions
                     .rows
@@ -491,21 +588,30 @@ pub fn sync(
             "视频章节名称过长"
         );
         for file in &mut p.videos {
-            *file = asset(code, dir, file, "mp4")?;
+            *file = asset(code, dir, file, "mp4", &protected)?;
         }
     }
     Ok(update)
 }
 
-/// 先补传本机导入素材，再同步共享素材和学习计划；内容摘要保证重试不产生重复素材。
+/// 旧版单线程同步入口，沿用相同的心跳、学习计划和素材传输逻辑。
 pub fn exchange(
     code: &str,
     payload: &[u8],
     dir: &Path,
     revision: u64,
     studying: bool,
-    mut pending: Vec<UploadAsset>,
+    pending: Vec<UploadAsset>,
 ) -> Result<Update> {
+    let mut update = heartbeat(code, payload)?;
+    update.policy = update.policy.filter(|p| !studying && p.revision > revision);
+    transfer(code, dir, update, pending, Vec::new())
+}
+
+/// 仅允许一个素材任务运行，防止多个下载任务竞争同一缓存临时文件。
+pub fn transfer(code: &str, dir: &Path, mut update: Update, pending: Vec<UploadAsset>, mut keep_ids: Vec<String>) -> Result<Update> {
+    update = prepare_policy(update, code, dir, 0, false, &keep_ids)?;
+    let mut pending = pending;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     #[derive(Deserialize)]
     struct Catalog {
@@ -568,9 +674,16 @@ pub fn exchange(
                 });
             }
             let cached = dir.join(format!("{id}.{ext}"));
-            if !cached.is_file() {
-                fs::copy(path, &cached)?;
+            if !correct(&cached, &id) {
+                let tmp = cached.with_extension("part");
+                fs::copy(path, &tmp)?;
+                if !correct(&tmp, &id) {
+                    let _ = fs::remove_file(tmp);
+                    anyhow::bail!("上传期间素材发生变化");
+                }
+                fs::rename(tmp, &cached)?;
             }
+            keep_ids.push(id);
             Ok(())
         })();
         if result.is_ok() {
@@ -579,8 +692,7 @@ pub fn exchange(
             transfer_error = format!("{} 上传失败，请检查文件或网络", item.name);
         }
     }
-    let mut update = sync(code, payload, dir, revision, studying)?;
-    let mut keep_ids: Vec<String> = Vec::new();
+
     if let Some(p) = &update.policy {
         if !p.bank.is_empty() {
             keep_ids.push(p.bank.clone());
@@ -632,13 +744,11 @@ pub fn exchange(
             item.file = String::new();
             continue;
         }
-        item.file = match asset(code, dir, &item.id, ext) {
-            Ok(file) => {
-                if item.kind == "video" {
-                    bg_downloads += 1;
-                }
-                file
-            }
+        if !in_policy && item.kind == "video" {
+            bg_downloads += 1;
+        }
+        item.file = match asset(code, dir, &item.id, ext, &keep_ids) {
+            Ok(file) => file,
             Err(_) => {
                 transfer_error = format!("{} 下载失败，将自动重试", item.name);
                 String::new()
@@ -705,19 +815,20 @@ pub fn check_release(server: &str) -> Result<ReleaseInfo> {
 }
 
 pub fn download_release(server: &str, info: &ReleaseInfo) -> Result<std::path::PathBuf> {
-    let route = if info.download_path.starts_with('/') {
-        info.download_path.as_str()
-    } else {
-        "/download/setup"
-    };
+    ensure!(
+        info.download_path.is_empty() || info.download_path == "/download/setup",
+        "版本清单下载路径无效"
+    );
+    let route = "/download/setup";
     let clean_ver: String = info
         .version
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
         .collect();
     let base = std::env::temp_dir().join(format!(
-        "PinyinBreak-Update-{}.exe",
-        if clean_ver.is_empty() { "latest" } else { &clean_ver }
+        "PinyinBreak-Update-{}-{:016x}.exe",
+        if clean_ver.is_empty() { "latest" } else { &clean_ver },
+        rand::random::<u64>()
     ));
     let part = base.with_extension("exe.part");
     let _ = fs::remove_file(&part);
@@ -744,6 +855,43 @@ pub fn download_release(server: &str, info: &ReleaseInfo) -> Result<std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_reject_expired_and_replayed_ids() {
+        let mut s = Session::default();
+        let command = |id, action: &str, expires| Some(Command {
+            id, action: action.to_owned(), expires
+        });
+        let future = chrono::Utc::now().timestamp() as f64 + 60.0;
+        s.apply_command(command(1, "start", future));
+        assert!(!s.practice_required);
+        s.settings.pin_hash = "test".into();
+        s.apply_command(command(1, "start", future));
+        assert!(s.practice_required);
+        s.apply_command(command(2, "release", 0.0));
+        s.apply_command(command(1, "release", future));
+        assert!(s.practice_required);
+        s.apply_command(command(2, "release", future));
+        assert!(!s.practice_required);
+        assert_eq!(s.last_remote_command, 2);
+        let report: serde_json::Value = serde_json::from_slice(&status(&s, false)).unwrap();
+        assert_eq!(report["Lesson"], "None");
+        assert_eq!(report["Command"], 2);
+        assert_eq!(report.as_object().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn editing_defers_policy_until_next_sync() -> Result<()> {
+        let mut s = Session::default();
+        let policy = json!({"Policy":{"Revision":2,"Minutes":20,"PracticeLength":6,
+            "Subject":"Math","Mode":"Typing","Bank":"","Videos":[]}});
+        s.apply_update(serde_json::from_value(policy.clone())?, true);
+        assert_eq!(s.remote_revision, 0);
+        s.apply_update(serde_json::from_value(policy)?, false);
+        assert_eq!(s.remote_revision, 2);
+        assert_eq!(s.settings.subject, "Math");
+        Ok(())
+    }
 
     #[test]
     fn compares_semver_versions_correctly() {

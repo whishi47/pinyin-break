@@ -32,3 +32,6 @@ saas/frontend/node_modules/
 # 供孩子电脑下载的已验证安装包
 !assets/PinyinBreak-Setup.exe
 
+child-tauri/node_modules/
+child-tauri/dist/
+child-tauri/src-tauri/gen/

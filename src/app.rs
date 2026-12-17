@@ -456,16 +456,6 @@ impl Drop for Lesson {
         }
     }
 }
-unsafe fn matches_game(h: HWND, cfg: &Settings) -> bool {
-    !h.is_null()
-        && cfg.enabled
-        && !cfg.pin_hash.is_empty()
-        && (cfg.title_keyword.is_empty()
-            || caption(h)
-                .to_lowercase()
-                .contains(&cfg.title_keyword.to_lowercase()))
-        && process_path(h).is_some_and(|p| p.to_lowercase() == cfg.game_path.to_lowercase())
-}
 struct App {
     dir: PathBuf,
     s: Session,
@@ -541,67 +531,18 @@ impl App {
     unsafe fn commit(&mut self) -> Result<()> {
         let next = self.panel.as_ref().unwrap().read()?;
         let panel = self.panel.as_ref().unwrap();
-        let mut imports = panel.imports.clone();
-        if panel.bank_imported {
-            let folder = self.dir.join("Outbox");
-            std::fs::create_dir_all(&folder)?;
-            let file = folder.join(format!("bank-{}.csv", rand::random::<u64>()));
-            let mut writer = csv::Writer::from_path(&file)?;
-            let pinyin = next.subject == "Pinyin";
-            writer.write_record(if pinyin {
-                ["汉字", "拼音"]
-            } else {
-                ["题目", "答案"]
-            })?;
-            for line in &next.question_bank.rows {
-                writer
-                    .write_record([&line.text, if pinyin { &line.pinyin } else { &line.answer }])?;
-            }
-            writer.flush()?;
-            imports.push(model::UploadAsset {
-                id: String::new(),
-                file: file.to_string_lossy().into_owned(),
-                name: format!(
-                    "{}题库.csv",
-                    model::SUBJECTS
-                        .iter()
-                        .find(|(id, _)| *id == next.subject)
-                        .unwrap()
-                        .1
-                ),
-            });
-        }
-        for item in imports {
-            if !self
-                .s
-                .pending_uploads
-                .iter()
-                .any(|p| p.file == item.file && p.name == item.name)
-            {
-                self.s.pending_uploads.push(item);
-            }
-        }
+        let imports = panel.imports.clone();
+        let bank_imported = panel.bank_imported;
         self.next_sync = Instant::now();
         let different = next.pairing_code != self.s.settings.pairing_code;
-        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?
-            .0;
-        if next.start_with_windows {
-            key.set_value(
-                "PinyinBreak",
-                &format!("\"{}\"", std::env::current_exe()?.display()),
-            )?
-        } else if let Err(e) = key.delete_value("PinyinBreak") {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(e.into());
-            }
-        }
+        set_autorun(next.start_with_windows)?;
         if different {
             self.s.remote_revision = 0;
             self.s.last_remote_command = 0;
             self.next_sync = Instant::now()
         }
         self.s.settings = next;
+        self.s.queue_imports(&self.dir, imports, bank_imported)?;
         self.s.save(&self.dir)?;
         self.panel.take();
         Ok(())
@@ -835,79 +776,8 @@ impl App {
         }
     }
     fn apply(&mut self, update: cloud::Update) {
-        for uploaded in &update.uploaded {
-            if let Some(shared) = update.library.iter().find(|asset| asset.id == uploaded.id) {
-                for file in &mut self.s.settings.video_paths.files {
-                    if *file == uploaded.file {
-                        *file = shared.file.clone();
-                    }
-                }
-                for chapter in &mut self.s.chapters {
-                    if chapter.file == uploaded.file {
-                        chapter.file = shared.file.clone();
-                    }
-                }
-                if self.s.active_video == uploaded.file {
-                    self.s.active_video = shared.file.clone();
-                }
-                self.s
-                    .settings
-                    .video_titles
-                    .retain(|title| title.file != uploaded.file);
-                if shared.kind == "video" {
-                    self.s.settings.video_titles.push(model::VideoTitle {
-                        file: shared.file.clone(),
-                        name: shared.name.clone(),
-                    });
-                }
-            }
-        }
-        self.s.pending_uploads.retain(|p| {
-            !update
-                .uploaded
-                .iter()
-                .any(|done| done.file == p.file && done.name == p.name)
-        });
-        self.s.library = update.library;
-        self.s.transfer_error = update.transfer_error;
+        self.s.apply_update(update, self.panel.is_some());
         self.dirty = true;
-        if let Some(policy) = update.policy.filter(|p| {
-            !self.s.practice_required && self.panel.is_none() && p.revision > self.s.remote_revision
-        }) {
-            let settings = &mut self.s.settings;
-            settings.limit_minutes = policy.minutes;
-            settings.practice_length = policy.practice_length;
-            settings.lesson_mode = policy.mode;
-            settings.subject = policy.subject;
-            settings.selected_tasks = policy.tasks;
-            settings.question_bank = policy.questions;
-            settings.video_titles = policy
-                .videos
-                .iter()
-                .zip(policy.video_names.iter())
-                .map(|(file, name)| model::VideoTitle {
-                    file: file.clone(),
-                    name: name.clone(),
-                })
-                .collect();
-            settings.video_paths.files = policy.videos;
-            self.s.remote_revision = policy.revision;
-            self.dirty = true;
-        }
-        if let Some(cmd) = update.command.filter(|c| {
-            c.id > self.s.last_remote_command
-                && c.expires > chrono::Utc::now().timestamp() as f64
-                && (c.action != "start" || !self.s.settings.pin_hash.is_empty())
-        }) {
-            self.s.last_remote_command = cmd.id;
-            if cmd.action == "release" && self.s.practice_required {
-                self.s.finish()
-            }
-            if cmd.action == "start" {
-                self.s.start()
-            }
-            self.dirty = true;
-        }
     }
     fn sync(&mut self) {
         if let Some(rx) = &self.remote {

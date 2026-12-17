@@ -1,0 +1,382 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    14px 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+  color: #172842;
+  background: #f4f6fa;
+  --el-color-primary: #2266d5;
+  --el-border-radius-base: 8px;
+  --el-text-color-regular: #344762;
+}
+body,
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h2 {
+  font-size: 20px;
+}
+h3 {
+  font-size: 16px;
+}
+p {
+  color: #62728b;
+  line-height: 1.75;
+  margin: 12px 0 18px;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  color: inherit;
+  border: 0;
+}
+button:disabled {
+  cursor: default;
+}
+code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.row,
+.brand,
+header,
+footer,
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.row .el-button + .el-button,
+footer .el-button + .el-button {
+  margin: 0;
+}
+.full {
+  width: 100%;
+}
+.grow {
+  flex: 1;
+}
+.tip {
+  font-size: 13px;
+  color: #687891;
+  margin-left: 10px;
+}
+.gate,
+.study {
+  display: grid;
+  place-items: center;
+  height: 100dvh;
+  background: #eff7f4 url('../../src/valley.svg') bottom center/100% auto no-repeat;
+}
+.gate .box {
+  width: 370px;
+  padding: 32px;
+}
+.stamp,
+.brand .el-icon {
+  background: #2266d5;
+  padding: 8px;
+  border-radius: 11px;
+  color: white;
+  width: 38px;
+  height: 38px;
+  font-size: 22px;
+}
+.gate h2 {
+  margin-top: 18px;
+}
+.actions {
+  margin-top: 22px;
+  text-align: right;
+}
+.shell {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  height: 100dvh;
+}
+aside,
+main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+aside {
+  background: white;
+  border-right: 1px solid #e1e7f0;
+}
+.brand,
+header,
+footer {
+  flex: none;
+  height: 72px;
+  background: white;
+  padding: 0 26px;
+  border-bottom: 1px solid #e5eaf1;
+  justify-content: space-between;
+}
+.brand {
+  font-size: 18px;
+  font-weight: 700;
+  justify-content: start;
+  padding: 0 18px;
+}
+nav {
+  padding: 22px 12px;
+}
+nav button {
+  width: 100%;
+  padding: 14px;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  color: #48596e;
+}
+nav .el-icon {
+  font-size: 19px;
+}
+nav button:hover {
+  background: #f3f6fb;
+}
+nav button.selected {
+  background: #eaf2ff;
+  color: #165ccc;
+  font-weight: 600;
+}
+.stats {
+  margin: auto 16px 20px;
+  background: #f3f7fe;
+  padding: 18px;
+  border-radius: 12px;
+  color: #536780;
+  font-size: 13px;
+}
+.stats strong {
+  display: block;
+  font-size: 19px;
+  color: #1c3d75;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+footer {
+  border-top: 1px solid #e5eaf1;
+  height: 66px;
+}
+.scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 22px 26px;
+}
+.box {
+  background: #fff;
+  border: 1px solid #e1e7ef;
+  border-radius: 14px;
+  padding: 24px;
+  margin-bottom: 18px;
+  box-shadow: 0 3px 8px #18356704;
+}
+.box h3 + .el-form-item,
+.box h3 + .grid {
+  margin-top: 20px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.digits {
+  max-width: 270px;
+}
+.digits input {
+  letter-spacing: 0.08em;
+}
+.el-form-item:last-child:not(.grid *) {
+  margin-bottom: 0;
+}
+.el-table {
+  margin-top: 16px;
+}
+.el-table th.el-table__cell {
+  background: #f6f8fb;
+}
+.study {
+  --el-color-primary: #117761;
+  color: #183c39;
+  position: relative;
+  overflow: hidden;
+}
+.studyhead {
+  position: absolute;
+  top: 4vh;
+  left: 5vw;
+  right: 5vw;
+  font-size: clamp(16px, 1.65vw, 24px);
+}
+.studyhead .el-progress {
+  width: 23vw;
+  margin-right: 8px;
+}
+.study .box {
+  border-color: #d4e5df;
+  box-shadow: 0 14px 60px #144c4012;
+  border-radius: 24px;
+  margin: 0;
+}
+.practice {
+  text-align: center;
+  width: min(84vw, 900px);
+  padding: clamp(22px, 5vh, 64px);
+  max-height: 73vh;
+  overflow: auto;
+}
+.practice p,
+.choice p {
+  font-size: clamp(16px, 1.45vw, 22px);
+  color: #506e69;
+}
+.han {
+  display: flex;
+  justify-content: center;
+  gap: 1vw;
+  margin: 4vh 0;
+}
+.han div {
+  display: grid;
+  font-size: min(6vw, 11vh);
+  font-weight: 600;
+  line-height: 1.35;
+  color: #69827a;
+  border-radius: 16px;
+  padding: 1.2vw;
+}
+.han small {
+  font: 500 min(2.15vw, 4vh) 'Segoe UI';
+  letter-spacing: 0.02em;
+}
+.han .current {
+  background: #fff2cb;
+  color: #774605;
+  box-shadow: inset 0 -4px #ffbe44;
+}
+.han .done {
+  color: #18856a;
+}
+.practice h1 {
+  font-size: clamp(28px, 3.5vw, 56px);
+  margin: 5vh 0;
+  overflow-wrap: anywhere;
+}
+.practice form {
+  max-width: 510px;
+  margin: auto;
+}
+.practice input {
+  width: 0;
+  flex: 1;
+  border-radius: 12px;
+  font-size: 24px;
+  padding: 13px;
+  border: 2px solid #c5dcd5;
+  outline-color: #18856a;
+}
+.practice .el-button {
+  height: 58px;
+  font-size: 18px;
+  border-radius: 12px;
+}
+.study .feedback {
+  font-weight: bold;
+  font-size: 17px;
+  color: #137762;
+  animation: rise 0.32s ease-out;
+  margin: 18px 0 0;
+}
+@keyframes rise {
+  from {
+    opacity: 0.3;
+    transform: translateY(6px);
+  }
+}
+.study .wrong,
+.warning {
+  color: #ae4418;
+}
+.choice {
+  width: 90vw;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2vw;
+  align-items: start;
+}
+.choice .box {
+  max-height: 72vh;
+  overflow: auto;
+  padding: clamp(18px, 2.3vw, 38px);
+}
+.choice h2 {
+  font-size: clamp(20px, 1.9vw, 32px);
+  line-height: 1.5;
+  margin: 10px 0 18px;
+}
+.choice article p {
+  white-space: pre-line;
+  line-height: 2;
+}
+.option {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  font-size: clamp(16px, 1.35vw, 22px);
+  width: 100%;
+  padding: 14px;
+  margin: 10px 0;
+  border-radius: 12px;
+  border: 1px solid #cfe0db;
+}
+.option:hover,
+.option:focus-visible {
+  background: #eef9f5;
+  border-color: #16846f;
+}
+.option b {
+  color: #12735e;
+}
+.rescue,
+.warning {
+  position: absolute;
+  bottom: 3vh;
+  right: 4vw;
+  background: #fffffff2;
+  color: #365d55;
+  border-radius: 24px;
+  padding: 11px 18px;
+}
+.warning {
+  left: 4vw;
+  right: auto;
+  color: #963312;
+}
+.cinema {
+  background: #101e2e;
+  color: white;
+}
+.transport {
+  position: absolute;
+  bottom: 12vh;
+  left: 8vw;
+  right: 8vw;
+  font-size: 17px;
+}
+.transport button {
+  padding: 7px 14px;
+  border-radius: 14px;
+}
+.transport .active {
+  background: #2670c6;
+}
