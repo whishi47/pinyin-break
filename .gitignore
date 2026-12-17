@@ -27,6 +27,7 @@ private_desktop.py
 saas/.env
 saas_data/
 .pytest_cache/
+saas/frontend/node_modules/
 
 # 供孩子电脑下载的已验证安装包
 !assets/PinyinBreak-Setup.exe

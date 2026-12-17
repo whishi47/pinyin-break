@@ -16,6 +16,7 @@ from flask import (
     render_template,
     request,
     send_file,
+    send_from_directory,
     session,
     url_for,
 )
@@ -27,6 +28,7 @@ from .plans import (
     KEY_PRESETS,
     KEY_TYPE_LABELS,
     MB,
+    TIER_SPECS,
     effective_entitlement,
     format_bytes,
     generate_license_keys,
@@ -46,11 +48,30 @@ from .validators import HARD_MAX_VIDEO_BYTES, MODES, SUBJECTS
 
 
 def _wants_json() -> bool:
-    return request.headers.get("X-Requested-With") == "fetch" or "application/json" in request.headers.get("Accept", "")
+    return (
+        request.path.startswith("/api/")
+        or request.headers.get("X-Requested-With") == "fetch"
+        or "application/json" in request.headers.get("Accept", "")
+    )
+
+
+def _format_dt(val: Any) -> str:
+    if not val:
+        return ""
+    if hasattr(val, "strftime"):
+        return val.strftime("%Y-%m-%d %H:%M")
+    return str(val)[:16]
+
+
+def _clamp_pagination() -> tuple[int, int]:
+    page = max(1, request.args.get("page", type=int) or 1)
+    page_size = min(100, max(1, request.args.get("page_size", type=int) or 10))
+    return page, page_size
 
 
 def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fingerprint: str = "") -> Flask:
     saas_root = Path(__file__).resolve().parent
+    dist_dir = saas_root / "static" / "dist"
     app = Flask(
         "pinyin_break_saas",
         template_folder=str(saas_root / "templates"),
@@ -68,6 +89,12 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
 
     app.jinja_env.filters["bytes"] = format_bytes
 
+    def _has_spa() -> bool:
+        return (dist_dir / "index.html").is_file()
+
+    def _serve_spa():
+        return send_from_directory(dist_dir, "index.html")
+
     @app.before_request
     def load_session_and_csrf():
         g.user = None
@@ -82,8 +109,13 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             else:
                 session.clear()
         g.csrf_token = ensure_csrf_token()
-        if request.method == "POST":
-            submitted = request.form.get("csrf") or request.headers.get("X-CSRF-Token") or ""
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            submitted = (
+                request.headers.get("X-CSRF-Token")
+                or request.form.get("csrf")
+                or (request.get_json(silent=True) or {}).get("csrf")
+                or ""
+            )
             if not validate_csrf(submitted):
                 if _wants_json():
                     return jsonify(ok=False, error="安全校验已过期，请刷新页面重试。"), 403
@@ -91,7 +123,8 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
 
     @app.after_request
     def security_headers(response):
-        response.headers["Cache-Control"] = "no-store"
+        if not request.path.startswith("/static/dist/assets/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
@@ -127,8 +160,12 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         @wraps(fn)
         def wrapper(*args, **kwargs):
             if g.user is None:
+                if _wants_json():
+                    return jsonify(ok=False, error="请先登录。"), 401
                 return redirect(url_for("login"))
             if g.user.get("role") != "admin":
+                if _wants_json():
+                    return jsonify(ok=False, error="仅管理员可访问。"), 403
                 abort(403)
             return fn(*args, **kwargs)
 
@@ -178,10 +215,561 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             **snapshot,
         }
 
-    # ---------- Auth & Public ----------
+    def _serialize_user_me() -> dict[str, Any]:
+        if g.user is None:
+            return {
+                "authenticated": False,
+                "csrf": g.csrf_token,
+                "storage_mode": storage.active_name,
+            }
+        with db.connection() as cur:
+            used_bytes = get_user_used_bytes(cur, g.user["id"])
+        ent = g.entitlement
+        quota = ent.quota_bytes
+        return {
+            "authenticated": True,
+            "csrf": g.csrf_token,
+            "storage_mode": storage.active_name,
+            "user": {
+                "id": g.user["id"],
+                "username": g.user["username"],
+                "role": g.user["role"],
+                "used_bytes": used_bytes,
+                "used_text": format_bytes(used_bytes),
+                "usage_pct": min(100, round(used_bytes * 100 / quota, 1)) if quota > 0 else 0,
+                "entitlement": ent.to_dict(),
+            },
+            "meta": {
+                "subjects": [{"id": k, "label": v} for k, v in SUBJECTS.items()],
+                "modes": [{"id": k, "label": v} for k, v in MODES.items()],
+                "key_presets": [{"id": k, **v} for k, v in KEY_PRESETS.items()],
+                "key_type_labels": KEY_TYPE_LABELS,
+                "tiers": [{"id": k, **v} for k, v in TIER_SPECS.items()],
+            },
+        }
+
+    # ==========================================================
+    # REST JSON API v1 (Vue 3 + Element Plus Frontend)
+    # ==========================================================
+
+    @app.get("/api/v1/me")
+    def api_v1_me():
+        return jsonify(ok=True, **_serialize_user_me())
+
+    @app.post("/api/v1/auth/login")
+    def api_v1_login():
+        data = request.get_json(silent=True) or request.form
+        try:
+            user = authenticate_user(db, data.get("username", ""), data.get("password", ""))
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        session.permanent = True
+        session["user_id"] = user["id"]
+        g.user = user
+        g.entitlement = effective_entitlement(user)
+        return jsonify(ok=True, **_serialize_user_me())
+
+    @app.post("/api/v1/auth/register")
+    def api_v1_register():
+        data = request.get_json(silent=True) or request.form
+        username = data.get("username", "")
+        password = data.get("password", "")
+        confirm = data.get("confirm", password)
+        license_code = (data.get("license_code") or "").strip()
+        if password != confirm:
+            return jsonify(ok=False, error="两次输入的密码不一致。"), 400
+        try:
+            user = register_user(db, username, password)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        session.permanent = True
+        session["user_id"] = user["id"]
+        g.user = user
+        message = "注册成功！请输入卡密激活你的家庭控制台。"
+        if license_code:
+            try:
+                message, ent = redeem_license_key(db, user["id"], license_code)
+                g.entitlement = ent
+            except ValueError as error:
+                g.entitlement = effective_entitlement(user)
+                message = f"账号已注册，但卡密兑换失败：{error}"
+        else:
+            g.entitlement = effective_entitlement(user)
+        return jsonify(ok=True, message=message, **_serialize_user_me())
+
+    @app.post("/api/v1/auth/logout")
+    def api_v1_logout():
+        session.clear()
+        return jsonify(ok=True, message="已退出登录。")
+
+    @app.post("/api/v1/redeem")
+    @login_required
+    def api_v1_redeem():
+        data = request.get_json(silent=True) or request.form
+        try:
+            message, ent = redeem_license_key(db, g.user["id"], data.get("code", ""))
+            g.entitlement = ent
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message=message, **_serialize_user_me())
+
+    @app.get("/api/v1/dashboard")
+    @login_required
+    def api_v1_dashboard():
+        selected = request.args.get("device", type=int)
+        ctx = _load_parent_context(selected)
+        devices_out = [
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "policy_revision": d["policy_revision"],
+                "last_seen_at": _format_dt(d["last_seen_at"]),
+            }
+            for d in ctx["devices"]
+        ]
+        assets_out = [
+            {
+                "id": a["id"],
+                "sha256": a["sha256"],
+                "name": a["name"],
+                "kind": a["kind"],
+                "size_bytes": a["size_bytes"],
+                "size_text": format_bytes(a["size_bytes"]),
+                "created_at": _format_dt(a["created_at"]),
+            }
+            for a in ctx["assets"]
+        ]
+        return jsonify(
+            ok=True,
+            devices=devices_out,
+            device_id=ctx["device_id"],
+            device_name=ctx["device_name"],
+            online=ctx["online"],
+            transferring=ctx["transferring"],
+            latest=ctx["latest"],
+            status=ctx["status"],
+            receipt=ctx["receipt"],
+            sync=ctx["sync"],
+            policy=ctx["policy"],
+            library_revision=ctx["library_revision"],
+            used_bytes=ctx["used_bytes"],
+            used_text=format_bytes(ctx["used_bytes"]),
+            quota_bytes=ctx["quota_bytes"],
+            quota_text=format_bytes(ctx["quota_bytes"]),
+            usage_pct=ctx["usage_pct"],
+            assets=assets_out,
+        )
+
+    @app.post("/api/v1/devices/pair-code")
+    @login_required
+    def api_v1_pair_code():
+        data = request.get_json(silent=True) or request.form
+        raw_dev_id = data.get("device_id")
+        device_id = int(raw_dev_id) if raw_dev_id not in (None, "", 0) else None
+        device_name = data.get("device_name", "孩子的电脑")
+        try:
+            result = create_pair_code(db, g.user["id"], device_id=device_id, device_name=device_name)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, **result)
+
+    class _JsonFormAdapter:
+        def __init__(self, payload: dict[str, Any]):
+            self._payload = payload
+
+        def get(self, key: str, default=None):
+            return self._payload.get(key, default)
+
+        def getlist(self, key: str) -> list[str]:
+            val = self._payload.get(key, [])
+            if isinstance(val, list):
+                return [str(x) for x in val]
+            return [str(val)] if val else []
+
+    @app.post("/api/v1/devices/<int:device_id>/publish")
+    @login_required
+    def api_v1_publish(device_id: int):
+        payload = request.get_json(silent=True)
+        form_like = _JsonFormAdapter(payload) if isinstance(payload, dict) else request.form
+        try:
+            policy = publish_device_policy(db, storage, g.user["id"], device_id, form_like)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message="学习计划已发布！孩子端联网后自动同步。", policy=policy)
+
+    @app.post("/api/v1/devices/<int:device_id>/command")
+    @login_required
+    def api_v1_command(device_id: int):
+        data = request.get_json(silent=True) or request.form
+        action = data.get("action", "")
+        try:
+            cmd = send_device_command(db, g.user["id"], device_id, action)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        label = "立即开始学习" if action == "start" else "解除当前学习"
+        return jsonify(ok=True, message=f"「{label}」指令已下发，孩子端两分钟内收到即执行。", command=cmd)
+
+    @app.post("/api/v1/devices/<int:device_id>/rename")
+    @login_required
+    def api_v1_rename_device(device_id: int):
+        data = request.get_json(silent=True) or request.form
+        name = (data.get("name") or "").strip()[:64]
+        if not name:
+            return jsonify(ok=False, error="设备名称不能为空。"), 400
+        with db.transaction() as cur:
+            cur.execute("UPDATE devices SET name = %s WHERE id = %s AND user_id = %s", (name, device_id, g.user["id"]))
+        return jsonify(ok=True, message="设备名称已更新。")
+
+    @app.delete("/api/v1/devices/<int:device_id>")
+    @login_required
+    def api_v1_delete_device(device_id: int):
+        with db.transaction() as cur:
+            cur.execute("DELETE FROM devices WHERE id = %s AND user_id = %s", (device_id, g.user["id"]))
+        return jsonify(ok=True, message="设备已解绑。")
+
+    @app.get("/api/v1/assets")
+    @login_required
+    def api_v1_assets():
+        page, page_size = _clamp_pagination()
+        kind = request.args.get("kind", "all")
+        keyword = (request.args.get("keyword") or "").strip()
+        where = ["user_id = %s"]
+        params: list[Any] = [g.user["id"]]
+        if kind in ("bank", "video"):
+            where.append("kind = %s")
+            params.append(kind)
+        if keyword:
+            where.append("name LIKE %s")
+            params.append(f"%{keyword}%")
+        where_sql = " AND ".join(where)
+        offset = (page - 1) * page_size
+        with db.connection() as cur:
+            total = int(
+                cur.execute(f"SELECT COUNT(*) AS c FROM assets WHERE {where_sql}", params).fetchone()["c"]
+            )
+            rows = cur.execute(
+                f"SELECT * FROM assets WHERE {where_sql} ORDER BY id DESC LIMIT %s OFFSET %s",
+                [*params, page_size, offset],
+            ).fetchall()
+            used_bytes = get_user_used_bytes(cur, g.user["id"])
+        items = [
+            {
+                "id": r["id"],
+                "sha256": r["sha256"],
+                "name": r["name"],
+                "kind": r["kind"],
+                "size_bytes": r["size_bytes"],
+                "size_text": format_bytes(r["size_bytes"]),
+                "created_at": _format_dt(r["created_at"]),
+            }
+            for r in rows
+        ]
+        quota_bytes = g.entitlement.quota_bytes
+        return jsonify(
+            ok=True,
+            items=items,
+            total=total,
+            page=page,
+            page_size=page_size,
+            used_bytes=used_bytes,
+            used_text=format_bytes(used_bytes),
+            quota_bytes=quota_bytes,
+            quota_text=format_bytes(quota_bytes),
+            usage_pct=min(100, round(used_bytes * 100 / quota_bytes, 1)) if quota_bytes > 0 else 0,
+        )
+
+    @app.post("/api/v1/assets/upload")
+    @login_required
+    def api_v1_upload_asset():
+        uploaded = request.files.get("file")
+        if uploaded is None or not uploaded.filename:
+            return jsonify(ok=False, error="请选择题库或视频文件。"), 400
+        custom_name = (request.form.get("name") or uploaded.filename).strip()
+        try:
+            saved = store_user_asset(
+                db=db,
+                storage=storage,
+                user_id=g.user["id"],
+                stream=uploaded.stream,
+                filename=custom_name,
+                temp_dir=config.data_dir / "tmp",
+            )
+        except (ValueError, UnicodeError, csv.Error) as error:
+            return jsonify(ok=False, error=str(error)), 400
+        with db.connection() as cur:
+            used_bytes = get_user_used_bytes(cur, g.user["id"])
+        quota_bytes = g.entitlement.quota_bytes
+        return jsonify(
+            ok=True,
+            message=f"「{saved['name']}」上传成功。",
+            asset={
+                "id": saved["id"],
+                "sha256": saved["sha256"],
+                "name": saved["name"],
+                "kind": saved["kind"],
+                "size_bytes": saved["size_bytes"],
+                "size_text": format_bytes(saved["size_bytes"]),
+            },
+            used_bytes=used_bytes,
+            used_text=format_bytes(used_bytes),
+            quota_bytes=quota_bytes,
+            quota_text=format_bytes(quota_bytes),
+        )
+
+    @app.delete("/api/v1/assets/<int:asset_id>")
+    @login_required
+    def api_v1_delete_asset(asset_id: int):
+        try:
+            name = delete_user_asset(db, storage, g.user["id"], asset_id)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message=f"已删除「{name}」，云存储空间已释放。")
+
+    # ---------- Admin JSON API v1 ----------
+
+    @app.get("/api/v1/admin/overview")
+    @admin_required
+    def api_v1_admin_overview():
+        with db.connection() as cur:
+            logical_bytes = int(cur.execute("SELECT COALESCE(SUM(size_bytes), 0) AS s FROM assets").fetchone()["s"])
+            physical_bytes = int(
+                cur.execute("SELECT COALESCE(SUM(size_bytes), 0) AS s FROM storage_blobs").fetchone()["s"]
+            )
+            stats = {
+                "users_total": int(cur.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'parent'").fetchone()["c"]),
+                "users_active": int(
+                    cur.execute(
+                        "SELECT COUNT(*) AS c FROM users WHERE role = 'parent' AND (base_lifetime = 1 OR plan_tier != 'none')"
+                    ).fetchone()["c"]
+                ),
+                "devices_total": int(cur.execute("SELECT COUNT(*) AS c FROM devices").fetchone()["c"]),
+                "keys_unused": int(cur.execute("SELECT COUNT(*) AS c FROM license_keys WHERE status = 'unused'").fetchone()["c"]),
+                "logical_bytes": logical_bytes,
+                "logical_text": format_bytes(logical_bytes),
+                "physical_bytes": physical_bytes,
+                "physical_text": format_bytes(physical_bytes),
+                "saved_text": format_bytes(max(0, logical_bytes - physical_bytes)),
+            }
+        return jsonify(ok=True, stats=stats, storage_mode=storage.active_name)
+
+    @app.get("/api/v1/admin/keys")
+    @admin_required
+    def api_v1_admin_keys():
+        page, page_size = _clamp_pagination()
+        status = request.args.get("status", "all")
+        key_type = request.args.get("key_type", "all")
+        keyword = (request.args.get("keyword") or "").strip()
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if status in ("unused", "used", "revoked"):
+            where.append("k.status = %s")
+            params.append(status)
+        if key_type in KEY_TYPE_LABELS:
+            where.append("k.key_type = %s")
+            params.append(key_type)
+        if keyword:
+            where.append("(k.code LIKE %s OR k.note LIKE %s OR u.username LIKE %s)")
+            like = f"%{keyword}%"
+            params.extend([like, like, like])
+        where_sql = " AND ".join(where)
+        offset = (page - 1) * page_size
+        with db.connection() as cur:
+            total = int(
+                cur.execute(
+                    f"SELECT COUNT(*) AS c FROM license_keys k LEFT JOIN users u ON u.id = k.used_by_user_id WHERE {where_sql}",
+                    params,
+                ).fetchone()["c"]
+            )
+            rows = cur.execute(
+                f"""
+                SELECT k.*, u.username AS used_by_username
+                  FROM license_keys k
+                  LEFT JOIN users u ON u.id = k.used_by_user_id
+                 WHERE {where_sql}
+                 ORDER BY k.id DESC
+                 LIMIT %s OFFSET %s
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "code": r["code"],
+                "key_type": r["key_type"],
+                "key_type_label": KEY_TYPE_LABELS.get(r["key_type"], r["key_type"]),
+                "quota_bytes": r["quota_bytes"],
+                "quota_text": format_bytes(r["quota_bytes"]),
+                "duration_days": r["duration_days"],
+                "status": r["status"],
+                "used_by_username": r["used_by_username"] or "",
+                "used_at": _format_dt(r["used_at"]),
+                "note": r["note"] or "",
+                "created_at": _format_dt(r["created_at"]),
+            }
+            for r in rows
+        ]
+        return jsonify(ok=True, items=items, total=total, page=page, page_size=page_size)
+
+    @app.post("/api/v1/admin/keys/generate")
+    @admin_required
+    def api_v1_admin_generate_keys():
+        data = request.get_json(silent=True) or request.form
+        preset_id = data.get("preset", "basic_lifetime")
+        try:
+            count = int(data.get("count", 1))
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="生成数量必须为整数。"), 400
+        note = data.get("note", "")
+        try:
+            codes = generate_license_keys(db, preset_id, count, note=note, created_by_user_id=g.user["id"])
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message=f"成功生成 {len(codes)} 张卡密。", codes=codes)
+
+    @app.post("/api/v1/admin/keys/<int:key_id>/revoke")
+    @admin_required
+    def api_v1_admin_revoke_key(key_id: int):
+        with db.transaction() as cur:
+            cur.execute("UPDATE license_keys SET status = 'revoked' WHERE id = %s AND status = 'unused'", (key_id,))
+            changed = cur.rowcount
+        if not changed:
+            return jsonify(ok=False, error="仅未使用的卡密可以作废。"), 400
+        return jsonify(ok=True, message="卡密已作废。")
+
+    @app.get("/api/v1/admin/users")
+    @admin_required
+    def api_v1_admin_users():
+        page, page_size = _clamp_pagination()
+        keyword = (request.args.get("keyword") or "").strip()
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if keyword:
+            where.append("u.username LIKE %s")
+            params.append(f"%{keyword}%")
+        where_sql = " AND ".join(where)
+        offset = (page - 1) * page_size
+        with db.connection() as cur:
+            total = int(cur.execute(f"SELECT COUNT(*) AS c FROM users u WHERE {where_sql}", params).fetchone()["c"])
+            rows = cur.execute(
+                f"""
+                SELECT u.*,
+                       (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
+                       (SELECT COALESCE(SUM(a.size_bytes), 0) FROM assets a WHERE a.user_id = u.id) AS used_bytes
+                  FROM users u
+                 WHERE {where_sql}
+                 ORDER BY u.id DESC
+                 LIMIT %s OFFSET %s
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+        now = utcnow()
+        items = []
+        for r in rows:
+            ent = effective_entitlement(r, now)
+            used = int(r["used_bytes"] or 0)
+            items.append(
+                {
+                    "id": r["id"],
+                    "username": r["username"],
+                    "role": r["role"],
+                    "disabled": bool(r["disabled"]),
+                    "device_count": int(r["device_count"] or 0),
+                    "used_bytes": used,
+                    "used_text": format_bytes(used),
+                    "custom_quota_mb": (int(r["custom_quota_bytes"]) // MB) if r["custom_quota_bytes"] is not None else None,
+                    "created_at": _format_dt(r["created_at"]),
+                    "entitlement": ent.to_dict(),
+                }
+            )
+        return jsonify(ok=True, items=items, total=total, page=page, page_size=page_size)
+
+    @app.post("/api/v1/admin/users/<int:target_id>/update")
+    @admin_required
+    def api_v1_admin_update_user(target_id: int):
+        data = request.get_json(silent=True) or request.form
+        now = utcnow()
+        with db.transaction() as cur:
+            target = cur.execute("SELECT * FROM users WHERE id = %s FOR UPDATE", (target_id,)).fetchone()
+            if target is None:
+                return jsonify(ok=False, error="用户不存在。"), 404
+
+            if "disabled" in data:
+                if target["id"] == g.user["id"] and bool(data["disabled"]):
+                    return jsonify(ok=False, error="不能停用当前登录的管理员账号。"), 400
+                cur.execute("UPDATE users SET disabled = %s WHERE id = %s", (1 if data["disabled"] else 0, target_id))
+
+            if "plan_tier" in data:
+                tier = data["plan_tier"]
+                if tier not in ("none", "basic", "pro", "plus"):
+                    return jsonify(ok=False, error="无效的套餐档位。"), 400
+                days = data.get("duration_days")
+                if tier == "none":
+                    cur.execute(
+                        "UPDATE users SET plan_tier = 'none', base_lifetime = 0, plan_expires_at = NULL WHERE id = %s",
+                        (target_id,),
+                    )
+                elif tier == "basic":
+                    cur.execute(
+                        "UPDATE users SET plan_tier = 'basic', base_lifetime = 1, plan_expires_at = NULL WHERE id = %s",
+                        (target_id,),
+                    )
+                else:
+                    expires = None if days in (None, "", 0, "0") else (now + timedelta(days=int(days)))
+                    cur.execute(
+                        "UPDATE users SET plan_tier = %s, base_lifetime = 1, plan_expires_at = %s WHERE id = %s",
+                        (tier, expires, target_id),
+                    )
+
+            if "custom_quota_mb" in data:
+                raw = data["custom_quota_mb"]
+                if raw in (None, ""):
+                    cur.execute("UPDATE users SET custom_quota_bytes = NULL WHERE id = %s", (target_id,))
+                else:
+                    try:
+                        mb_val = int(raw)
+                        if not 0 <= mb_val <= 1024 * 500:
+                            raise ValueError
+                    except ValueError:
+                        return jsonify(ok=False, error="自定义空间需为 0–512000 的整数（MB）。"), 400
+                    cur.execute("UPDATE users SET custom_quota_bytes = %s WHERE id = %s", (mb_val * MB, target_id))
+
+        return jsonify(ok=True, message="用户信息已更新。")
+
+    # ==========================================================
+    # Public Downloads
+    # ==========================================================
+
+    @app.get("/download/setup")
+    def download_setup():
+        if config.installer_url:
+            return redirect(config.installer_url, code=302)
+        if not config.installer_path.is_file():
+            abort(404)
+        return send_file(config.installer_path, as_attachment=True, download_name="PinyinBreak-Setup.exe")
+
+    @app.get("/templates/pinyin.csv")
+    def download_pinyin_template():
+        path = REPO_ROOT / "assets" / "template.csv"
+        if not path.is_file():
+            abort(404)
+        return send_file(path, as_attachment=True, download_name="拼音题库模板.csv")
+
+    @app.get("/templates/questions.csv")
+    def download_questions_template():
+        path = REPO_ROOT / "assets" / "questions.csv"
+        if not path.is_file():
+            abort(404)
+        return send_file(path, as_attachment=True, download_name="通用问答模板.csv")
+
+    # ==========================================================
+    # Page Entrypoints (Serve Vue 3 + Element Plus SPA when built,
+    # fallback to Jinja templates for legacy HTML tests)
+    # ==========================================================
 
     @app.get("/login")
     def login():
+        if _has_spa():
+            return _serve_spa()
         if g.user is not None:
             return redirect(url_for("dashboard"))
         return render_template("auth.html", mode="login")
@@ -201,6 +789,8 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
 
     @app.get("/register")
     def register():
+        if _has_spa():
+            return _serve_spa()
         if g.user is not None:
             return redirect(url_for("dashboard"))
         return render_template("auth.html", mode="register")
@@ -238,40 +828,22 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         flash("已退出登录。", "success")
         return redirect(url_for("login"))
 
-    @app.get("/download/setup")
-    def download_setup():
-        if config.installer_url:
-            return redirect(config.installer_url, code=302)
-        if not config.installer_path.is_file():
-            abort(404)
-        return send_file(config.installer_path, as_attachment=True, download_name="PinyinBreak-Setup.exe")
-
-    @app.get("/templates/pinyin.csv")
-    def download_pinyin_template():
-        path = REPO_ROOT / "assets" / "template.csv"
-        if not path.is_file():
-            abort(404)
-        return send_file(path, as_attachment=True, download_name="拼音题库模板.csv")
-
-    @app.get("/templates/questions.csv")
-    def download_questions_template():
-        path = REPO_ROOT / "assets" / "questions.csv"
-        if not path.is_file():
-            abort(404)
-        return send_file(path, as_attachment=True, download_name="通用问答模板.csv")
-
-    # ---------- Parent Console ----------
-
     @app.get("/")
-    @login_required
     def dashboard():
+        if _has_spa():
+            return _serve_spa()
+        if g.user is None:
+            return redirect(url_for("login"))
         selected = request.args.get("device", type=int)
         ctx = _load_parent_context(selected)
         return render_template("dashboard.html", **ctx)
 
     @app.get("/materials")
-    @login_required
     def materials():
+        if _has_spa():
+            return _serve_spa()
+        if g.user is None:
+            return redirect(url_for("login"))
         ctx = _load_parent_context(request.args.get("device", type=int))
         return render_template("materials.html", **ctx)
 
@@ -416,6 +988,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             status=ctx["status"],
             latest=ctx["latest"],
             online=ctx["online"],
+            transferring=ctx["transferring"],
             receipt=ctx["receipt"],
             sync=ctx["sync"],
             library_revision=ctx["library_revision"],
@@ -425,11 +998,18 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             quota_text=format_bytes(ctx["quota_bytes"]),
         )
 
-    # ---------- Simple Admin Console (/admin) ----------
+    # ---------- Legacy Admin Pages (serve SPA when built) ----------
 
     @app.get("/admin")
-    @admin_required
     def admin_index():
+        if _has_spa():
+            if g.user is not None and g.user.get("role") != "admin":
+                abort(403)
+            return _serve_spa()
+        if g.user is None:
+            return redirect(url_for("login"))
+        if g.user.get("role") != "admin":
+            abort(403)
         with db.connection() as cur:
             stats = {
                 "users_total": cur.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'parent'").fetchone()["c"],
@@ -470,8 +1050,15 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         return redirect(url_for("admin_index"))
 
     @app.get("/admin/keys")
-    @admin_required
     def admin_keys():
+        if _has_spa():
+            if g.user is not None and g.user.get("role") != "admin":
+                abort(403)
+            return _serve_spa()
+        if g.user is None:
+            return redirect(url_for("login"))
+        if g.user.get("role") != "admin":
+            abort(403)
         status_filter = request.args.get("status", "all")
         with db.connection() as cur:
             if status_filter in ("unused", "used", "revoked"):
@@ -511,8 +1098,15 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         return redirect(request.referrer or url_for("admin_keys"))
 
     @app.get("/admin/users")
-    @admin_required
     def admin_users():
+        if _has_spa():
+            if g.user is not None and g.user.get("role") != "admin":
+                abort(403)
+            return _serve_spa()
+        if g.user is None:
+            return redirect(url_for("login"))
+        if g.user.get("role") != "admin":
+            abort(403)
         with db.connection() as cur:
             rows = cur.execute(
                 """

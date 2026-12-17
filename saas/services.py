@@ -6,12 +6,51 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import threading
 from typing import Any
 
 from .db import Database, parse_dt, utcnow
 from .plans import Entitlement, effective_entitlement, format_bytes
 from .storage import StorageRouter
 from .validators import MODES, SUBJECTS, bounded, save_stream_to_temp
+
+
+_ACTIVITY_LOCK = threading.Lock()
+_ACTIVE_TRANSFERS: dict[int, int] = {}
+_LAST_ACTIVITY_TS: dict[int, float] = {}
+
+
+def mark_device_activity(device_id: int) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    with _ACTIVITY_LOCK:
+        _LAST_ACTIVITY_TS[device_id] = now_ts
+
+
+def begin_device_transfer(device_id: int) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    with _ACTIVITY_LOCK:
+        _ACTIVE_TRANSFERS[device_id] = _ACTIVE_TRANSFERS.get(device_id, 0) + 1
+        _LAST_ACTIVITY_TS[device_id] = now_ts
+
+
+def end_device_transfer(device_id: int) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    with _ACTIVITY_LOCK:
+        left = max(0, _ACTIVE_TRANSFERS.get(device_id, 0) - 1)
+        if left == 0:
+            _ACTIVE_TRANSFERS.pop(device_id, None)
+        else:
+            _ACTIVE_TRANSFERS[device_id] = left
+        _LAST_ACTIVITY_TS[device_id] = now_ts
+
+
+def get_device_live_state(device_id: int | None) -> tuple[bool, float]:
+    if not device_id:
+        return False, 0.0
+    with _ACTIVITY_LOCK:
+        transferring = _ACTIVE_TRANSFERS.get(device_id, 0) > 0
+        last_ts = _LAST_ACTIVITY_TS.get(device_id, 0.0)
+    return transferring, last_ts
 
 
 def get_user_used_bytes(cur, user_id: int) -> int:
@@ -410,11 +449,14 @@ def build_device_snapshot(device_row: dict[str, Any] | None, asset_rows: list[di
     command = json.loads(device_row["command_json"]) if (device_row and device_row.get("command_json")) else {}
     status = json.loads(device_row["status_json"]) if (device_row and device_row.get("status_json")) else {}
     now_ts = datetime.now(timezone.utc).timestamp()
-    online = bool(status) and (now_ts - float(status.get("seen", 0))) < 35
+    device_id = device_row["id"] if device_row else None
+    transferring, mem_seen = get_device_live_state(device_id)
+    effective_seen = max(float(status.get("seen", 0) or 0), mem_seen)
+    online = bool(device_row) and (transferring or (effective_seen > 0 and (now_ts - effective_seen) < 45))
     latest = ""
-    if status and status.get("seen"):
+    if effective_seen > 0:
         china = timezone(timedelta(hours=8))
-        last_seen = datetime.fromtimestamp(float(status["seen"]), china)
+        last_seen = datetime.fromtimestamp(effective_seen, china)
         latest = last_seen.strftime("%m-%d %H:%M:%S")
         if last_seen.date() != datetime.now(china).date():
             status.pop("Today", None)
@@ -424,6 +466,8 @@ def build_device_snapshot(device_row: dict[str, Any] | None, asset_rows: list[di
         receipt = "上一条操作已收到"
     elif float(command["Expires"]) <= now_ts:
         receipt = "上次操作已过期，请重新发送。"
+    elif transferring:
+        receipt = "孩子电脑正在下载同步视频素材，当前章节下完后会自动执行指令。"
     else:
         receipt = "等待孩子端接收，操作两分钟内有效。"
 
@@ -441,11 +485,12 @@ def build_device_snapshot(device_row: dict[str, Any] | None, asset_rows: list[di
     ).hexdigest()
 
     return {
-        "device_id": device_row["id"] if device_row else None,
+        "device_id": device_id,
         "device_name": device_row["name"] if device_row else "",
         "status": status,
         "latest": latest,
         "online": online,
+        "transferring": transferring,
         "receipt": receipt,
         "sync": sync,
         "policy": policy,

@@ -71,36 +71,37 @@ def _make_config(tmp_path: Path, storage_backend: str = "local", cdn_domain: str
     )
 
 
-def _extract_csrf(html_text: str) -> str:
-    m = re.search(r'name="csrf"\s+value="([^"]+)"', html_text)
-    assert m is not None, "CSRF token not found in HTML"
-    return m.group(1)
+def _get_csrf(client) -> str:
+    data = client.get("/api/v1/me").get_json()
+    assert data and data.get("csrf")
+    return data["csrf"]
 
 
 def _login(client, username: str, password: str):
-    page = client.get("/login")
-    csrf = _extract_csrf(page.get_data(as_text=True))
-    res = client.post("/login", data={"csrf": csrf, "username": username, "password": password}, follow_redirects=True)
-    assert res.status_code == 200
-    return _extract_csrf(res.get_data(as_text=True))
+    csrf = _get_csrf(client)
+    res = client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": password},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert res.status_code == 200 and res.get_json()["ok"] is True
+    return res.get_json()["csrf"]
 
 
 def _register(client, username: str, password: str, license_code: str = ""):
-    page = client.get("/register")
-    csrf = _extract_csrf(page.get_data(as_text=True))
+    csrf = _get_csrf(client)
     res = client.post(
-        "/register",
-        data={
-            "csrf": csrf,
+        "/api/v1/auth/register",
+        json={
             "username": username,
             "password": password,
             "confirm": password,
             "license_code": license_code,
         },
-        follow_redirects=True,
+        headers={"X-CSRF-Token": csrf},
     )
-    assert res.status_code == 200
-    return _extract_csrf(res.get_data(as_text=True))
+    assert res.status_code == 200 and res.get_json()["ok"] is True
+    return res.get_json()["csrf"]
 
 
 def test_full_saas_lifecycle_and_multitenant_isolation(tmp_path: Path):
@@ -112,19 +113,15 @@ def test_full_saas_lifecycle_and_multitenant_isolation(tmp_path: Path):
     parent_b = web_app.test_client()
     dev_client = device_app.test_client()
 
-    # 1. Admin logs in and generates 2 basic lifetime keys + 1 storage addon key
+    # 1. Admin logs in and generates 2 basic lifetime keys
     admin_csrf = _login(admin_client, "boss", "BossPassword123!")
-    res = admin_client.post(
-        "/admin/keys/generate",
-        data={"csrf": admin_csrf, "preset": "basic_lifetime", "count": "2", "note": "电商测试"},
-        follow_redirects=True,
-    )
-    assert res.status_code == 200
-    body = res.get_data(as_text=True)
-    basic_codes = re.findall(r"PB-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}", body)
-    basic_codes = list(dict.fromkeys(basic_codes))
-    assert len(basic_codes) >= 2
-    code_a, code_b = basic_codes[0], basic_codes[1]
+    gen_res = admin_client.post(
+        "/api/v1/admin/keys/generate",
+        json={"preset": "basic_lifetime", "count": 2, "note": "电商测试"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()
+    assert gen_res["ok"] is True and len(gen_res["codes"]) == 2
+    code_a, code_b = gen_res["codes"][0], gen_res["codes"][1]
 
     # 2. Parent A registers without key -> blocked from pairing or uploading, blocked from /admin (403)
     csrf_a = _register(parent_a, "parent_a", "Pass123456")
@@ -140,15 +137,27 @@ def test_full_saas_lifecycle_and_multitenant_isolation(tmp_path: Path):
     assert parent_a.post("/redeem", data={"csrf": "bad-token", "code": code_a}).status_code == 403
 
     # 3. Parent A redeems basic lifetime key -> gets 500MB quota, 100MB single file, 1 device
-    redeem_res = parent_a.post("/redeem", data={"csrf": csrf_a, "code": code_a}, follow_redirects=True)
-    assert "永久激活基础版" in redeem_res.get_data(as_text=True)
+    redeem_res = parent_a.post(
+        "/api/v1/redeem",
+        json={"code": code_a},
+        headers={"X-CSRF-Token": csrf_a},
+    ).get_json()
+    assert redeem_res["ok"] is True and "永久激活基础版" in redeem_res["message"]
 
     # 4. Parent B tries to reuse code_a -> rejected; uses code_b -> succeeds
     csrf_b = _register(parent_b, "parent_b", "Pass123456")
-    reuse_res = parent_b.post("/redeem", data={"csrf": csrf_b, "code": code_a}, follow_redirects=True)
-    assert "已被使用" in reuse_res.get_data(as_text=True)
-    ok_b = parent_b.post("/redeem", data={"csrf": csrf_b, "code": code_b}, follow_redirects=True)
-    assert "永久激活基础版" in ok_b.get_data(as_text=True)
+    reuse_res = parent_b.post(
+        "/api/v1/redeem",
+        json={"code": code_a},
+        headers={"X-CSRF-Token": csrf_b},
+    )
+    assert reuse_res.status_code == 400 and "已被使用" in reuse_res.get_json()["error"]
+    ok_b = parent_b.post(
+        "/api/v1/redeem",
+        json={"code": code_b},
+        headers={"X-CSRF-Token": csrf_b},
+    ).get_json()
+    assert ok_b["ok"] is True and "永久激活基础版" in ok_b["message"]
 
     # 5. Cross-family deduplication + quota enforcement
     # Lower Parent A custom quota to 1 MB via DB to verify quota blocking quickly without writing 500 MB
@@ -358,20 +367,23 @@ def test_admin_revoke_key_and_oss_presigned_fallback(tmp_path: Path):
 
     # Generate 1 key and revoke it
     gen = admin_client.post(
-        "/admin/keys/generate",
-        data={"csrf": admin_csrf, "preset": "pro_yearly", "count": "1", "note": "作废测试"},
-        follow_redirects=True,
-    )
-    code = re.search(r"PB-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}", gen.get_data(as_text=True)).group(0)
+        "/api/v1/admin/keys/generate",
+        json={"preset": "pro_yearly", "count": 1, "note": "作废测试"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()
+    code = gen["codes"][0]
     with db.connection() as cur:
         key_id = cur.execute("SELECT id FROM license_keys WHERE code = %s", (code,)).fetchone()["id"]
-    rev = admin_client.post(f"/admin/keys/{key_id}/revoke", data={"csrf": admin_csrf}, follow_redirects=True)
-    assert "卡密已作废" in rev.get_data(as_text=True)
+    rev = admin_client.post(
+        f"/api/v1/admin/keys/{key_id}/revoke",
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()
+    assert rev["ok"] is True and "已作废" in rev["message"]
 
     # Parent tries to redeem revoked key -> rejected
     p_csrf = _register(parent, "user_rev", "Pass123456")
-    bad = parent.post("/redeem", data={"csrf": p_csrf, "code": code}, follow_redirects=True)
-    assert "已作废" in bad.get_data(as_text=True)
+    bad = parent.post("/api/v1/redeem", json={"code": code}, headers={"X-CSRF-Token": p_csrf})
+    assert bad.status_code == 400 and "已作废" in bad.get_json()["error"]
 
     # Admin grants basic directly + sets custom quota
     with db.connection() as cur:
@@ -408,4 +420,72 @@ def test_admin_revoke_key_and_oss_presigned_fallback(tmp_path: Path):
     dl = dev_client.get(f"/files/{sha}", headers={"Authorization": f"Bearer {token}"})
     assert dl.status_code == 302
     assert dl.headers["Location"].startswith(f"https://mock-bucket.oss-cn-shenzhen.aliyuncs.com/blobs/{sha}?Expires=")
+
+
+def test_storage_addon_activates_base_and_pagination_and_transfer_online(tmp_path: Path):
+    from saas.services import begin_device_transfer, end_device_transfer
+
+    config = _make_config(tmp_path, storage_backend="local")
+    db, storage, web_app, device_app, _, _, _ = build_apps(config)
+    admin_client = web_app.test_client()
+    parent = web_app.test_client()
+    dev_client = device_app.test_client()
+
+    # Admin defaults to permanent Plus entitlement
+    admin_csrf = _login(admin_client, "boss", "BossPassword123!")
+    me_admin = admin_client.get("/api/v1/me").get_json()
+    assert me_admin["user"]["entitlement"]["tier"] == "plus"
+    assert me_admin["user"]["entitlement"]["max_devices"] == 3
+
+    # Brand new user directly redeems +5GB storage addon -> automatically activates base + 512MB single file
+    gen = admin_client.post(
+        "/api/v1/admin/keys/generate",
+        json={"preset": "addon_5g_yearly", "count": 1, "note": "一步激活测试"},
+        headers={"X-CSRF-Token": admin_csrf},
+    ).get_json()
+    addon_code = gen["codes"][0]
+    p_csrf = _register(parent, "direct_addon", "Pass123456", license_code=addon_code)
+    me_p = parent.get("/api/v1/me").get_json()
+    ent = me_p["user"]["entitlement"]
+    assert ent["active"] is True
+    assert ent["base_lifetime"] is True
+    assert ent["single_file_limit_bytes"] == 512 * MB
+
+    # Upload 3 assets and verify /api/v1/assets pagination
+    for i in range(3):
+        content = f"汉字,拼音\n第{i}课,di yi ke\n".replace(str(i), ["一", "二", "三"][i]).encode("utf-8")
+        r = parent.post(
+            "/api/v1/assets/upload",
+            data={"csrf": p_csrf, "file": (io.BytesIO(content), f"bank_{i}.csv")},
+            headers={"X-CSRF-Token": p_csrf},
+        )
+        assert r.status_code == 200
+    page1 = parent.get("/api/v1/assets?page=1&page_size=2").get_json()
+    page2 = parent.get("/api/v1/assets?page=2&page_size=2").get_json()
+    assert page1["total"] == 3 and len(page1["items"]) == 2
+    assert page2["total"] == 3 and len(page2["items"]) == 1
+
+    # Pair device and verify active file transfer keeps device marked online + transferring
+    pair = parent.post(
+        "/api/v1/devices/pair-code",
+        json={"device_name": "客厅电脑"},
+        headers={"X-CSRF-Token": p_csrf},
+    ).get_json()
+    token = dev_client.post("/pair", data=pair["code"]).get_data(as_text=True)
+    with db.connection() as cur:
+        dev_id = cur.execute("SELECT id FROM devices WHERE token = %s", (token,)).fetchone()["id"]
+    begin_device_transfer(dev_id)
+    try:
+        dash = parent.get(f"/api/v1/dashboard?device={dev_id}").get_json()
+        assert dash["online"] is True
+        assert dash["transferring"] is True
+    finally:
+        end_device_transfer(dev_id)
+
+    # Admin keys & users pagination endpoints work
+    k_page = admin_client.get("/api/v1/admin/keys?page=1&page_size=5").get_json()
+    u_page = admin_client.get("/api/v1/admin/users?page=1&page_size=5").get_json()
+    assert k_page["ok"] is True and k_page["total"] >= 1
+    assert u_page["ok"] is True and u_page["total"] >= 2
+
 

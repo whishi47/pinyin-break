@@ -9,7 +9,13 @@ from flask import Flask, abort, g, jsonify, redirect, request, send_file
 
 from .config import Config
 from .db import Database, utcnow
-from .services import consume_pair_code, store_user_asset
+from .services import (
+    begin_device_transfer,
+    consume_pair_code,
+    end_device_transfer,
+    mark_device_activity,
+    store_user_asset,
+)
 from .storage import StorageRouter
 from .validators import HARD_MAX_VIDEO_BYTES, bounded, valid_hash
 
@@ -43,6 +49,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         if row is None or row.get("user_disabled"):
             abort(401)
         g.device = row
+        mark_device_activity(row["id"])
 
     @device.get("/health")
     def health():
@@ -157,6 +164,10 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         local_path = backend.get_local_path(row["storage_key"])
         if local_path is None or not local_path.is_file():
             abort(404)
-        return send_file(local_path, mimetype=mime, conditional=True)
+        device_id = g.device["id"]
+        begin_device_transfer(device_id)
+        response = send_file(local_path, mimetype=mime, conditional=True)
+        response.call_on_close(lambda: end_device_transfer(device_id))
+        return response
 
     return device

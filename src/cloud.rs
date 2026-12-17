@@ -59,8 +59,8 @@ fn request_stream(
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
         "配对信息无效"
     );
-    let timeout = Duration::from_secs(10);
-    let tcp = TcpStream::connect_timeout(&address, timeout)
+    let timeout = Duration::from_secs(if path.starts_with("/files/") { 30 } else { 10 });
+    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .context("无法连接服务器，请检查孩子电脑的网络和 TCP 8766 端口")?;
     tcp.set_read_timeout(Some(timeout))?;
     tcp.set_write_timeout(Some(timeout))?;
@@ -590,6 +590,7 @@ pub fn exchange(
             }
         }
     }
+    let mut bg_downloads = 0usize;
     for item in &mut catalog.assets {
         ensure!(
             item.id.len() == 64 && item.id.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -617,16 +618,26 @@ pub fn exchange(
             item.file = cached.to_string_lossy().into_owned();
             continue;
         }
-        // 本地磁盘优先：空间充足时提前把素材拖到本地硬盘永久复用；空间紧张时先淘汰未用缓存，仍不足则跳过非计划预下载，等需要时再按需拉取。
+        // 本地磁盘优先：空间充足时提前把素材拖到本地硬盘永久复用；每次同步最多后台预下 1 个大视频，避免阻塞远程指令与心跳。
+        let in_policy = keep_ids.iter().any(|k| k == &item.id);
+        if !in_policy && item.kind == "video" && bg_downloads >= 1 {
+            item.file = String::new();
+            continue;
+        }
         evict_unused_cache(dir, &keep_ids, item.size);
         let low_disk = free_disk_bytes(dir)
             .is_some_and(|free| free < item.size.saturating_add(DISK_RESERVE_BYTES));
-        if low_disk && !keep_ids.iter().any(|k| k == &item.id) {
+        if low_disk && !in_policy {
             item.file = String::new();
             continue;
         }
         item.file = match asset(code, dir, &item.id, ext) {
-            Ok(file) => file,
+            Ok(file) => {
+                if item.kind == "video" {
+                    bg_downloads += 1;
+                }
+                file
+            }
             Err(_) => {
                 transfer_error = format!("{} 下载失败，将自动重试", item.name);
                 String::new()
