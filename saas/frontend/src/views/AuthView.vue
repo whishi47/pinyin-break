@@ -35,7 +35,7 @@
       </el-form>
 
       <div style="margin-top: 18px; text-align: center;">
-        <el-link type="primary" href="/download/setup">下载 Windows 孩子端安装包 (v2.4)</el-link>
+        <el-link type="primary" href="/download/setup">下载 Windows 学习端安装包</el-link>
       </div>
     </el-card>
   </div>

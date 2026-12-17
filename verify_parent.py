@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as location:
                     subprocess.run([client,"--ignored","--exact","app::checks::task_cloud","--nocapture"],input=code+"\n"+",".join(tasks)+"\n",text=True,timeout=15,check=True,env={**os.environ,"PB_FIXTURE_DIR":str(root/"client")})
                 print("Passed: task validation, mixed tasks without video, chapter order and native rotation via HTTPS",flush=True)
                 subprocess.run([client,"--ignored","--exact","app::checks::library_exchange","--nocapture"],input=code+"\n",text=True,timeout=30,check=True,env={**os.environ,"PB_FIXTURE_DIR":str(root/"client")})
-                assert "孩子端题库.csv" in page()
+                assert "学习端题库.csv" in page()
                 assert "unit/02.mp4" in page()
                 print("Passed: both import directions share the same real server library without publishing a new learning plan",flush=True)
         finally:

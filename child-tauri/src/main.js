@@ -13,7 +13,6 @@ import {
   ElInputNumber,
   ElProgress,
   ElRadio,
-  ElRadioButton,
   ElRadioGroup,
   ElSwitch,
   ElTable,
@@ -24,6 +23,7 @@ import {
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import './style.css'
+import './study.css'
 import Parent from './Parent.vue'
 import Lesson from './Lesson.vue'
 
@@ -43,7 +43,6 @@ for (const component of [
   ElInputNumber,
   ElProgress,
   ElRadio,
-  ElRadioButton,
   ElRadioGroup,
   ElSwitch,
   ElTable,

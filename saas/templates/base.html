@@ -17,7 +17,7 @@
         {% if current_user %}
           <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">控制台</a>
           <a href="{{ url_for('materials') }}" class="{{ 'active' if request.endpoint == 'materials' }}">素材库</a>
-          <a href="{{ url_for('download_setup') }}">下载孩子端</a>
+          <a href="{{ url_for('download_setup') }}">下载学习端</a>
           {% if current_user.role == 'admin' %}
             <a href="{{ url_for('admin_index') }}" class="admin-link {{ 'active' if request.endpoint and request.endpoint.startswith('admin_') }}">管理后台</a>
           {% endif %}
@@ -26,7 +26,7 @@
             <button type="submit" class="btn-ghost btn-sm">退出 ({{ current_user.username }})</button>
           </form>
         {% else %}
-          <a href="{{ url_for('download_setup') }}">下载孩子端</a>
+          <a href="{{ url_for('download_setup') }}">下载学习端</a>
           <a href="{{ url_for('login') }}" class="{{ 'active' if request.endpoint == 'login' }}">登录</a>
           <a href="{{ url_for('register') }}" class="btn-primary btn-sm">注册</a>
         {% endif %}

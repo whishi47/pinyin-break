@@ -56,7 +56,7 @@
               <el-tag v-else-if="dash.online" type="success" effect="dark">在线</el-tag>
               <el-tag v-else-if="dash.latest" type="info">离线</el-tag>
               <el-tag v-else type="warning">未连接</el-tag>
-              <el-text type="info" size="small">{{ dash.latest ? '上次同步 ' + dash.latest : '安装孩子端后输入 8 位配对码即可连接' }}</el-text>
+              <el-text type="info" size="small">{{ dash.latest ? '上次同步 ' + dash.latest : '安装学习端后输入 8 位配对码即可连接' }}</el-text>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <el-button size="small" @click="loadDashboard(true)"><el-icon><Refresh /></el-icon>刷新状态</el-button>
@@ -317,7 +317,7 @@ const pairDialog = ref(false)
 const pairDeviceName = ref('孩子的电脑')
 const issuingCode = ref(false)
 const pairCode = ref('')
-const pairHint = ref('点击上方按钮生成 8 位数字配对码，在孩子电脑的「设备配对」输入即可（10 分钟有效）。')
+const pairHint = ref('点击上方按钮生成 8 位数字配对码，在孩子电脑的「设备配对与安全」输入即可（10 分钟有效）。')
 let pairCountdownTimer = null
 let pollTimer = null
 
@@ -609,7 +609,7 @@ async function onPublish() {
 async function sendCommand(action) {
   if (!dash.device_id) return
   const tip = action === 'start'
-    ? '孩子端收到指令后会立即进入全屏学习，确认发送吗？'
+    ? '学习端收到指令后会立即进入全屏学习，确认发送吗？'
     : '确认解除当前学习并重新开始本轮游戏计时吗？'
   try {
     await ElMessageBox.confirm(tip, '发送远程指令', { type: 'warning', confirmButtonText: '确认发送', cancelButtonText: '取消' })

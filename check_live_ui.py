@@ -17,7 +17,7 @@ with sync_playwright() as playwright:
         print("Device:", page.locator("#online").inner_text())
         page.screenshot(path="output/playwright/live.png",full_page=True)
         with page.expect_download() as downloaded:
-            page.get_by_role("link", name="下载孩子端").click()
+            page.get_by_role("link", name="下载学习端").click()
         assert downloaded.value.path().read_bytes() == Path("../../outputs/PinyinBreak-Setup.exe").read_bytes()
         page.get_by_role("button", name="如何设置游戏").click()
         expect(page.locator("code")).to_have_text(r"C:\Users\Public\Desktop\JJ斗地主.lnk")

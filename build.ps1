@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '新版家长设置与全屏学习界面，支持视频离座暂停、共享素材缓存和当前用户静默升级，保留原有配对和学习进度。'
+                notes = '学习端采用全新的熊猫阅读主题，优化家长设置、拼音练习、AI 阅读与视频界面，保留原有配对和学习进度。'
                 sha256 = $hash
                 size = $package.Length
             }

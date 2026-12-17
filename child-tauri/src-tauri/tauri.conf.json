@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "学习休息站",
+        "title": "学习端",
         "center": true,
         "width": 1040,
         "height": 740,
@@ -23,7 +23,7 @@
       },
       {
         "label": "lesson",
-        "title": "学习休息站",
+        "title": "学习端",
         "decorations": false,
         "visible": false,
         "resizable": false,

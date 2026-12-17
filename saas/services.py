@@ -765,7 +765,7 @@ def build_device_snapshot(device_row: dict[str, Any] | None, asset_rows: list[di
     elif transferring:
         receipt = "孩子电脑正在下载同步视频素材，当前章节下完后会自动执行指令。"
     else:
-        receipt = "等待孩子端接收，操作两分钟内有效。"
+        receipt = "等待学习端接收，操作两分钟内有效。"
 
     if not device_row:
         sync = "未配对"

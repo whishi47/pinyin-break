@@ -185,7 +185,7 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
         elif command["Expires"] <= now:
             receipt = "上次操作已过期，请重新发送。"
         else:
-            receipt = "等待孩子端接收，操作两分钟内有效。"
+            receipt = "等待学习端接收，操作两分钟内有效。"
         sync = "未发布" if not policy else "已同步" if status.get("Revision") == policy["Revision"] else "待同步"
         library_revision=hashlib.sha256("|".join(row["id"] for row in db.execute("SELECT id FROM assets ORDER BY rowid")).encode()).hexdigest()
         return dict(status=status, latest=latest, online=online, receipt=receipt, sync=sync, policy=policy, library_revision=library_revision)
@@ -284,7 +284,7 @@ def create_apps(root, address, admin_port, device_port, fingerprint):
                 write(db, "policy", json.dumps(policy))
         except ValueError as error:
             return render(str(error), True), 400
-        return render("已发布。孩子端联网后自动同步，正在进行的任务结束后启用新设置。")
+        return render("已发布。学习端联网后自动同步，正在进行的任务结束后启用新设置。")
 
     @parent.post("/command")
     def command():

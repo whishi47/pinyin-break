@@ -178,7 +178,8 @@ pub(crate) fn folder_videos(folder: &Path) -> Result<Vec<model::UploadAsset>> {
 pub(crate) unsafe extern "system" fn collect(hwnd: HWND, list: isize) -> i32 {
     if IsWindowVisible(hwnd) != 0 {
         let title = caption(hwnd);
-        if !title.is_empty() && title != "学习休息站" {
+        // 新旧版共用窗口选择器，排除学习端自身，避免设置窗口被当作游戏计时。
+        if !title.is_empty() && !matches!(title.as_str(), "学习端" | "学习休息站") {
             if let Some(path) = process_path(hwnd) {
                 (*(list as *mut Vec<(String, String)>)).push((title, path))
             }

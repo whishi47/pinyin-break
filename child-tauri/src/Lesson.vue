@@ -1,6 +1,6 @@
 <script setup>
 import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
-import { Lock, VideoCamera, Reading } from '@element-plus/icons-vue'
+import { Lock, VideoCamera, Reading, Right, CircleCheckFilled, CaretRight, View, StarFilled } from '@element-plus/icons-vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
@@ -27,6 +27,10 @@ function render(next) {
   if (!next || !q.value) {
     typed.value = pin.value = feedback.value = error.value = ''
     emergency.value = false
+  }
+  // 长文与选项可独立滚动，换题时只重置答题区，保留阅读位置。
+  if (next?.text !== q.value?.text) {
+    document.querySelector('.questions')?.scrollTo(0, 0)
   }
   const focus = next?.mode === 'Typing' && q.value?.mode !== 'Typing'
   q.value = next
@@ -91,17 +95,22 @@ onUnmounted(() => {
 <template>
   <div class="study" v-if="q" :class="{ cinema: q.mode === 'Video' }">
     <div v-if="q.mode !== 'Video'" class="studyhead row">
-      <el-icon><Reading /></el-icon><b>{{ q.subject || '学习练习' }}</b>
+      <img src="./book.svg" alt="" />
+      <b>学习端</b><span class="subject">{{ q.subject || '学习练习' }}</span>
       <div class="grow" />
-      <el-progress :percentage="progress" :show-text="false" color="#14846f" :stroke-width="10" />
-      <b>{{ q.done }} / {{ q.total }}</b>
+      <div class="meter row">
+        <el-icon><StarFilled /></el-icon>
+        <el-progress :percentage="progress" :show-text="false" :stroke-width="10" />
+        <b>{{ q.done }} <small>/ {{ q.total }}</small></b>
+      </div>
     </div>
     <section v-if="q.mode === 'Typing'" class="practice box">
-      <p>{{ q.pinyin ? '输入高亮汉字的拼音，ü 用 v 代替' : '想一想，再输入你的答案' }}</p>
+      <h2>{{ q.pinyin ? '写出高亮汉字的拼音' : '想一想，填出答案' }}</h2>
       <div v-if="q.pinyin" class="han">
         <div v-for="(char, i) in [...q.text]" :key="i" :class="{ current: i === q.index, done: i < q.index }">
           <small>{{ i === q.index && typed ? typed : q.sounds[i] }}</small
           >{{ char }}
+          <el-icon v-if="i < q.index" class="solved"><CircleCheckFilled /></el-icon>
         </div>
       </div>
       <h1 v-else>{{ q.text }}</h1>
@@ -116,24 +125,29 @@ onUnmounted(() => {
           @keydown.space="q.pinyin && ($event.preventDefault(), answer())"
         />
         <el-button native-type="submit" type="primary" size="large" :disabled="!typed.trim() || busy"
-          >提交答案</el-button
+          >提交答案<el-icon><Right /></el-icon></el-button
         >
       </form>
-      <p class="feedback" :key="serial" :class="{ wrong: !ok }">{{ feedback || '按回车键提交' }}</p>
+      <p class="feedback" aria-live="polite" :key="serial" :class="{ wrong: !ok }">
+        <template v-if="feedback">{{ feedback }}</template>
+        <span v-else>按 <kbd>Enter</kbd> 提交{{ q.pinyin ? '，ü 用 v 代替' : '' }}</span>
+      </p>
     </section>
     <div v-else-if="q.mode === 'Choice'" class="choice">
       <article class="box">
-        <strong>第 {{ q.article.number }} / {{ q.article.total }} 课</strong>
+        <div class="chapter row"><el-icon><Reading /></el-icon>阅读短文 <span>{{ q.article.number }} / {{ q.article.total }} 课</span></div>
         <h2>{{ q.article.title }}</h2>
         <p>{{ q.article.text }}</p>
       </article>
-      <section class="box">
-        <template v-if="q.reading"
-          ><h2>先读一读左侧短文</h2>
+      <section class="box questions" :class="{ intro: q.reading }">
+        <template v-if="q.reading">
+          <div class="reading-art"></div>
+          <h2>先读一读左侧短文</h2>
           <p>读完再答题。答题时可以随时回顾短文。</p>
-          <el-button type="primary" size="large" @click="submit('begin')">读完了，开始答题</el-button></template
+          <el-button type="primary" size="large" :icon="CaretRight" @click="submit('begin')">读完了，开始答题</el-button></template
         >
         <template v-else>
+          <div class="chapter row"><el-icon><View /></el-icon>选出正确答案</div>
           <h2>{{ q.text }}</h2>
           <button
             v-for="(option, i) in q.options"
@@ -147,22 +161,30 @@ onUnmounted(() => {
           </button>
           <div class="feedback" :key="serial" :class="{ wrong: !ok }">{{ feedback }}</div>
         </template>
-        <p>错题稍后重考，每错 3 次加 1 题。<br />本轮答错 {{ q.wrong }} 次，已加 {{ q.added }} 题。</p>
+        <p class="rule">错题稍后再练，每错 3 次加 1 题。<br v-if="q.wrong" />
+          <span v-if="q.wrong">本轮答错 {{ q.wrong }} 次，已加 {{ q.added }} 题。</span>
+        </p>
       </section>
     </div>
     <template v-else-if="q.video">
       <div class="studyhead row">
-        <el-icon><VideoCamera /></el-icon>{{ q.video.message }}
+        <span class="camera row" :class="{ seeing: q.video.playing }">
+          <el-icon><VideoCamera /></el-icon>{{ q.video.message }}
+        </span>
         <div class="grow" />
-        {{ q.text }}
+        <b class="film-title">{{ q.text }}</b>
       </div>
-      <h2 v-if="!q.video.playing">{{ q.video.message }}</h2>
+      <div v-if="!q.video.playing" class="paused">
+        <el-icon><VideoCamera /></el-icon>
+        <h2>{{ q.video.message }}</h2>
+        <p v-if="q.video.duration">回到镜头前，视频会自动继续播放。</p>
+      </div>
       <div class="transport row">
         <span>{{ clock(q.video.position) }} / {{ clock(q.video.duration) }}</span>
         <el-progress
           class="grow"
           :show-text="false"
-          :percentage="q.video.duration ? (100 * q.video.position) / q.video.duration : 0"
+          :percentage="q.video.duration ? Math.min(100, (100 * q.video.position) / q.video.duration) : 0"
         />
         <button
           v-for="r in [100, 125, 150]"

@@ -12,7 +12,18 @@ import {
   ArrowUp,
   ArrowDown,
   Delete,
-  School,
+  Link,
+  Check,
+  ArrowRight,
+  Clock,
+  VideoPlay,
+  Switch,
+  Collection,
+  Key,
+  Plus,
+  Cloudy,
+  Document,
+  CircleCheck,
 } from '@element-plus/icons-vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -23,6 +34,18 @@ const tabs = [
   ['学习内容', Reading],
   ['视频章节', Film],
   ['素材同步', FolderOpened],
+]
+const descriptions = [
+  '连接家长后台，管理这台电脑的访问权限。',
+  '只记录目标游戏位于前台的时间。',
+  '安排游戏结束后的学习任务。',
+  '按列表顺序播放，每轮完成一个章节。',
+  '从家长后台的共享素材中选用题库和视频。',
+]
+const modes = [
+  ['Typing', Reading, '答题练习'],
+  ['Video', VideoPlay, '观看视频'],
+  ['Alternating', Switch, '交替学习'],
 ]
 const tab = ref(0),
   state = ref(null),
@@ -95,6 +118,7 @@ async function loadLibrary() {
 }
 async function navigate(i) {
   tab.value = i
+  document.querySelector('.scroll')?.scrollTo(0, 0)
   if (i === 4) await loadLibrary()
 }
 async function pair(remove) {
@@ -187,11 +211,12 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
 
 <template>
   <div v-if="state?.locked" class="gate">
-    <section class="box">
-      <el-icon class="stamp"><Lock /></el-icon>
-      <h2>{{ state.quit ? '退出学习休息站' : '家长验证' }}</h2>
-      <p>请输入家长 PIN 以继续</p>
+    <section class="gate-panel">
+      <div class="brand"><img src="./book.svg" alt="" />学习端</div>
+      <h2>{{ state.quit ? '退出学习端' : '家长验证' }}</h2>
+      <p>{{ state.quit ? '输入家长 PIN 后，计时和学习提醒将停止。' : '请输入家长 PIN，打开这台电脑的设置。' }}</p>
       <el-input
+        :prefix-icon="Lock"
         autofocus
         v-model="pin"
         type="password"
@@ -201,8 +226,8 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
         @keyup.enter="run(() => auth('verify'))"
       />
       <div class="actions">
-        <el-button @click="run(() => auth('close'))">取消</el-button
-        ><el-button type="primary" :loading="busy" @click="run(() => auth('verify'))"
+        <el-button text @click="run(() => auth('close'))">取消</el-button
+        ><el-button type="primary" size="large" :loading="busy" @click="run(() => auth('verify'))"
           >验证并{{ state.quit ? '退出' : '打开' }}</el-button
         >
       </div>
@@ -211,44 +236,47 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
   <div v-else-if="state?.form" class="shell">
     <aside>
       <div class="brand">
-        <el-icon><School /></el-icon>学习休息站
+        <img src="./book.svg" alt="" /><strong>学习端</strong>
       </div>
-      <nav>
+      <nav aria-label="家长设置">
+        <div class="nav-label">家长设置</div>
         <button
           v-for="([name, icon], i) in tabs"
           :key="name"
           :class="{ selected: tab === i }"
+          :aria-current="tab === i ? 'page' : undefined"
           @click="run(() => navigate(i))"
         >
           <el-icon><component :is="icon" /></el-icon>{{ name }}
+          <el-icon v-if="tab === i" class="nav-arrow"><ArrowRight /></el-icon>
         </button>
       </nav>
       <div class="stats">
-        <b>{{ status.playing ? '正在计时' : '今日游戏' }}</b
-        ><strong>{{ minutes(status.today) }}</strong
-        >本轮 {{ minutes(status.round) }}
+        <div class="row"><el-icon><Clock /></el-icon>{{ status.playing ? '正在计时' : '今日游戏时长' }}</div>
+        <strong>{{ minutes(status.today) }}</strong>
+        <span>本轮 {{ minutes(status.round) }}</span>
       </div>
     </aside>
     <main>
       <header>
-        <h2>{{ tabs[tab][0] }}</h2>
-        <el-tag round :type="status.sync === '在线' ? 'success' : status.sync === '同步失败' ? 'danger' : 'info'"
-          >云端 · {{ status.sync }}</el-tag
-        >
+        <div>
+          <h2>{{ tabs[tab][0] }}</h2>
+          <p>{{ descriptions[tab] }}</p>
+        </div>
+        <span class="sync" :class="{ online: status.sync === '在线', failed: status.sync === '同步失败' }">
+          <i></i>{{ status.paired ? '云端 · ' + status.sync : '设备未配对' }}
+        </span>
       </header>
       <div class="scroll">
         <el-alert v-if="status.saveError" type="error" title="无法保存进度，请检查磁盘空间" :closable="false" />
         <el-form ref="formEl" :model="f" :rules="rules" label-position="top" @submit.prevent>
-          <div v-show="tab === 0">
-            <section class="box">
-              <h3>连接家长后台</h3>
-              <p>
-                {{
-                  status.paired
-                    ? '已配对。同步学习计划和游戏时长，接收家长指令。'
-                    : '请在家长后台生成一次性配对码。配对成功后立即生效。'
-                }}
-              </p>
+          <div v-show="tab === 0" class="page">
+            <section class="box pairing">
+              <h3>
+                <el-icon><CircleCheck v-if="status.paired" /><Link v-else /></el-icon>
+                {{ status.paired ? '已连接家长后台' : '连接家长后台' }}
+              </h3>
+              <p>{{ status.paired ? '已开启计划同步，支持接收家长指令。' : '在家长后台生成一次性配对码，输入后立即配对。' }}</p>
               <div class="row" v-if="!status.paired">
                 <el-input
                   v-model="digits"
@@ -268,10 +296,10 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
               >
             </section>
             <section class="box">
-              <h3>{{ state.hasPin ? '修改' : '设置' }}家长 PIN</h3>
+              <h3><el-icon><Key /></el-icon>{{ state.hasPin ? '修改' : '设置' }}家长 PIN</h3>
               <p>
-                打开设置、退出程序和紧急解锁时需要验证。{{
-                  state.hasPin ? '留空将保留现有 PIN。' : '请先设置 6–12 位数字。'
+                打开设置、退出学习端或紧急解锁时需要验证。{{
+                  state.hasPin ? '留空将保留现有 PIN。' : ''
                 }}
               </p>
               <div class="grid">
@@ -283,15 +311,15 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
                     show-password
                     placeholder="6–12 位数字"
                 /></el-form-item>
-                <el-form-item label="再次输入" prop="confirm"
-                  ><el-input v-model="f.confirm" type="password" maxlength="12" placeholder="确认新 PIN"
+                <el-form-item label="确认 PIN" prop="confirm"
+                  ><el-input v-model="f.confirm" type="password" maxlength="12" placeholder="再次输入新 PIN"
                 /></el-form-item>
               </div>
             </section>
           </div>
-          <div v-show="tab === 1">
+          <div v-show="tab === 1" class="page">
             <section class="box">
-              <h3>目标游戏</h3>
+              <h3><el-icon><Monitor /></el-icon>目标游戏</h3>
               <el-form-item label="游戏程序或快捷方式"
                 ><div class="row full">
                   <el-input v-model="f.game" clearable placeholder="选择 .exe 或 .lnk 文件" /><el-button
@@ -305,7 +333,7 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
               /></el-form-item>
             </section>
             <section class="box">
-              <h3>计时规则</h3>
+              <h3><el-icon><Timer /></el-icon>计时规则</h3>
               <div class="grid">
                 <el-form-item label="每轮游戏时长（分钟）" prop="minutes"
                   ><el-input-number v-model="f.minutes" :min="1" :max="240" :precision="0"
@@ -319,16 +347,21 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
               <el-checkbox v-model="f.autorun">登录 Windows 后自动运行</el-checkbox>
             </section>
           </div>
-          <div v-show="tab === 2">
+          <div v-show="tab === 2" class="page">
             <section class="box">
-              <h3>学习安排</h3>
-              <el-form-item label="学习模式"
-                ><el-radio-group v-model="f.mode"
-                  ><el-radio-button value="Typing">答题</el-radio-button
-                  ><el-radio-button value="Video">视频</el-radio-button
-                  ><el-radio-button value="Alternating">交替</el-radio-button></el-radio-group
-                ></el-form-item
-              >
+              <h3><el-icon><Reading /></el-icon>学习安排</h3>
+              <div class="modes" role="group" aria-label="学习模式">
+                <button
+                  v-for="[id, icon, label] in modes"
+                  :key="id"
+                  type="button"
+                  :aria-pressed="f.mode === id"
+                  @click="f.mode = id"
+                >
+                  <el-icon><component :is="icon" /></el-icon>{{ label }}
+                  <el-icon v-if="f.mode === id"><CircleCheck /></el-icon>
+                </button>
+              </div>
               <el-form-item v-if="f.mode === 'Alternating'" label="交替项目 · 至少两项，按勾选顺序轮换"
                 ><el-checkbox-group v-model="f.tasks"
                   ><el-checkbox v-for="[id, name] in taskItems" :key="id" :value="id">{{
@@ -351,6 +384,7 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
             </section>
             <section class="box" v-if="f.mode !== 'Video'">
               <h3>
+                <el-icon><Collection /></el-icon>
                 {{
                   f.subject === 'WorkBuddy'
                     ? 'WorkBuddy AI 启蒙'
@@ -375,14 +409,20 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
           </div>
           <section class="box" v-if="tab === 3">
             <div class="row">
-              <h3>章节顺序 · {{ state.rows.length }}</h3>
+              <h3><el-icon><Film /></el-icon>章节顺序 <small>{{ state.rows.length }}</small></h3>
               <div class="grow" />
-              <el-button type="primary" @click="run(() => importItem('video'))">添加 MP4</el-button
-              ><el-button @click="run(() => importItem('folder'))">导入文件夹</el-button
+              <el-button type="primary" :icon="Plus" @click="run(() => importItem('video'))">添加 MP4</el-button
+              ><el-button :icon="FolderOpened" @click="run(() => importItem('folder'))">导入文件夹</el-button
               ><el-button :disabled="!state.rows.length" @click="run(() => erase(null))">清空</el-button>
             </div>
-            <p>按顺序续播未完成的章节。每个文件最多 512 MB，配对后导入的视频会同步到素材库。</p>
-            <el-table :data="state.rows" empty-text="尚未添加视频章节" stripe>
+            <p>每个文件最多 512 MB。配对后，导入的视频会同步到素材库。</p>
+            <el-table :data="state.rows" stripe>
+              <template #empty>
+                <div class="empty">
+                  <el-icon><Film /></el-icon><b>还没有视频章节</b>
+                  <span>添加 MP4 或导入整个文件夹，保留原有目录名称。</span>
+                </div>
+              </template>
               <el-table-column type="index" width="48" />
               <el-table-column prop="name" label="章节" min-width="150" show-overflow-tooltip />
               <el-table-column label="进度" width="152"
@@ -414,7 +454,7 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
           </section>
           <section class="box" v-if="tab === 4">
             <div class="row">
-              <h3>共享素材库</h3>
+              <h3><el-icon><Cloudy /></el-icon>共享素材库</h3>
               <div class="grow" />
               <el-button :icon="Refresh" @click="run(loadLibrary)">刷新列表</el-button>
             </div>
@@ -426,7 +466,14 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
               }}
             </p>
             <el-alert v-if="status.transfer" type="warning" :title="status.transfer" :closable="false" />
-            <el-table :data="library" empty-text="暂无共享素材" stripe>
+            <el-table :data="library" stripe>
+              <template #empty>
+                <div class="empty">
+                  <el-icon><Document /></el-icon><b>{{ status.paired ? '暂无共享素材' : '设备尚未配对' }}</b>
+                  <span v-if="status.paired">可在家长后台或学习端导入题库和视频。</span>
+                  <el-button v-else link type="primary" @click="run(() => navigate(0))">前往设备配对</el-button>
+                </div>
+              </template>
               <el-table-column prop="name" label="名称" min-width="135" show-overflow-tooltip />
               <el-table-column label="类型" width="72"
                 ><template #default="{ row }">{{
@@ -464,7 +511,7 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
         ><span class="tip">v{{ state.version }}</span>
         <div class="grow" />
         <el-button :disabled="busy" @click="run(() => auth('close'))">取消</el-button
-        ><el-button type="primary" :loading="busy" @click="run(save)">保存设置</el-button>
+        ><el-button type="primary" :icon="Check" :loading="busy" @click="run(save)">保存设置</el-button>
       </footer>
     </main>
     <el-dialog v-model="picking" title="选择正在运行的游戏" width="75%" destroy-on-close>

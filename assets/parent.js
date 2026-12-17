@@ -34,9 +34,9 @@ function displayStatus(data) {
   byId('lesson').textContent = online ? tasks[status.Lesson] : '—';
   byId('online').textContent = online ? '在线' : latest ? '离线' : '未连接';
   byId('online').classList.toggle('live', online);
-  byId('lastSeen').textContent = latest ? '上次同步 ' + latest : '安装孩子端后即可查看游戏用时';
+  byId('lastSeen').textContent = latest ? '上次同步 ' + latest : '安装学习端后即可查看游戏用时';
   byId('connectLabel').textContent = latest ? '管理连接' : '连接孩子电脑';
-  byId('target').textContent = status.Game || (latest ? '升级孩子端可查看程序名' : '连接后显示计时程序');
+  byId('target').textContent = status.Game || (latest ? '升级学习端可查看程序名' : '连接后显示计时程序');
   byId('timing').textContent = online ? timing[status.Timing] || '' : '';
   byId('receipt').textContent = receipt;
   if (!dirty) byId('sync').textContent = sync;
@@ -91,7 +91,7 @@ function updateMode() {
   const videoTask=mode==='Video' || mode==='Alternating' && !!settings.querySelector('[name="tasks"][value="Video"]:checked');
   byId('videosField').hidden=!videoTask;
   byId('publishHint').textContent = mode === 'Alternating'
-    ? '按勾选项目的显示顺序，逐轮安排学习。' : '发布后，孩子端联网时自动同步。';
+    ? '按勾选项目的显示顺序，逐轮安排学习。' : '发布后，学习端联网时自动同步。';
 }
 
 function markChanged() {
@@ -273,7 +273,7 @@ byId('command').onsubmit = event => {
   const data = new FormData(form);
   data.set('action', button.value);
   const message = button.value === 'start'
-    ? '孩子端收到指令后会立即进入全屏学习。确认开始吗？'
+    ? '学习端收到指令后会立即进入全屏学习。确认开始吗？'
     : '确认解除当前任务并重新开始本轮游戏计时吗？';
   confirmAction(message, () => postForm(form, data, button));
 };
@@ -314,7 +314,7 @@ async function sendFiles(selection) {
     }
     if (fragment) applyUploaded(fragment);
     notify('上传完成：成功 ' + successes + ' 个，失败 ' + failedUploads.length + ' 个。' +
-      (failedUploads.length ? '可重试失败文件；CSV 最大 2 MB，单个 MP4 最大 512 MB。' : '素材会自动同步到已配对孩子端。'), failedUploads.length > 0);
+      (failedUploads.length ? '可重试失败文件；CSV 最大 2 MB，单个 MP4 最大 512 MB。' : '素材会自动同步到已配对的学习端。'), failedUploads.length > 0);
   } finally {
     upload.ariaBusy = 'false';
     for (const field of controls) field.disabled = false;

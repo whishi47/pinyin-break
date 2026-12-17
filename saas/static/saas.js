@@ -104,7 +104,7 @@ if (devicePanel) {
         byId('onlineBadge').classList.toggle('live', !!data.online);
       }
       if (byId('lastSeenText')) {
-        byId('lastSeenText').textContent = data.latest ? '上次同步 ' + data.latest : '安装孩子端后输入 8 位配对码即可连上';
+        byId('lastSeenText').textContent = data.latest ? '上次同步 ' + data.latest : '安装学习端后输入 8 位配对码即可连上';
       }
       if (!dirty && byId('syncBadge')) byId('syncBadge').textContent = data.sync;
       if (byId('quotaSummary') && data.used_text && data.quota_text) {
@@ -180,7 +180,7 @@ if (devicePanel) {
       event.preventDefault();
       const action = event.submitter?.value;
       const text = action === 'start'
-        ? '孩子端收到后会立即进入全屏学习，确定发送吗？'
+        ? '学习端收到后会立即进入全屏学习，确定发送吗？'
         : '确定解除当前学习并恢复游戏计时吗？';
       if (!confirm(text)) return;
       const fd = new FormData(cmdForm);

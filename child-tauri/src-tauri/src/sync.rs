@@ -126,7 +126,7 @@ impl Engine {
         if status != self.remote.last_status {
             if let Some(icon) = app.tray_by_id("child") {
                 let _ = icon.set_tooltip(Some(format!(
-                    "学习休息站 · 今日 {} 分钟 · 本轮 {} 分钟 · {}",
+                    "学习端 · 今日 {} 分钟 · 本轮 {} 分钟 · {}",
                     self.s.total() / 60000,
                     self.s.round_milliseconds / 60000,
                     status["sync"].as_str().unwrap()

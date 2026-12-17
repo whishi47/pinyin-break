@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as location, sync_playwright() 
         expect(page.get_by_text("正在计时", exact=True)).to_be_visible()
         page.set_viewport_size({"width":1080,"height":900})
         with page.expect_download() as downloaded:
-            page.get_by_role("link", name="下载孩子端").click()
+            page.get_by_role("link", name="下载学习端").click()
         assert downloaded.value.path().read_bytes() == Path("../../outputs/PinyinBreak-Setup.exe").read_bytes()
         page.get_by_role("button", name="增加每轮游戏时间").click()
         page.get_by_text("交替学习", exact=True).click()

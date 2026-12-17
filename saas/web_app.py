@@ -499,7 +499,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             device_id=device_id,
             detail=policy,
         )
-        return jsonify(ok=True, message="学习计划已发布！孩子端联网后自动同步。", policy=policy)
+        return jsonify(ok=True, message="学习计划已发布！学习端联网后自动同步。", policy=policy)
 
     @app.post("/api/v1/devices/<int:device_id>/command")
     @login_required
@@ -512,7 +512,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             return jsonify(ok=False, error=str(error)), 400
         label = "立即开始学习" if action == "start" else "解除当前学习"
         log_audit(db, g.user["id"], "send_command", f"发送远程指令：{label}", device_id=device_id)
-        return jsonify(ok=True, message=f"「{label}」指令已下发，孩子端两分钟内收到即执行。", command=cmd)
+        return jsonify(ok=True, message=f"「{label}」指令已下发，学习端两分钟内收到即执行。", command=cmd)
 
     @app.post("/api/v1/devices/<int:device_id>/sync-pause")
     @login_required
@@ -1170,7 +1170,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
     def publish(device_id: int):
         try:
             publish_device_policy(db, storage, g.user["id"], device_id, request.form)
-            msg = "学习计划已发布！孩子端联网后将自动同步并缓存到本地。"
+            msg = "学习计划已发布！学习端联网后将自动同步并缓存到本地。"
             if _wants_json():
                 return jsonify(ok=True, message=msg)
             flash(msg, "success")
@@ -1186,7 +1186,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         action = request.form.get("action", "")
         try:
             send_device_command(db, g.user["id"], device_id, action)
-            msg = "指令已发送，孩子端两分钟内收到即执行。"
+            msg = "指令已发送，学习端两分钟内收到即执行。"
             if _wants_json():
                 return jsonify(ok=True, message=msg)
             flash(msg, "success")

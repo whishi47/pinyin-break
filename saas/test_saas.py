@@ -4,6 +4,7 @@ import base64
 from datetime import timedelta
 import hashlib
 import io
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -492,14 +493,17 @@ def test_storage_addon_activates_base_and_pagination_and_transfer_online(tmp_pat
     rel = dev_client.get("/release")
     assert rel.status_code == 200
     rel_data = rel.get_json()
-    assert rel_data["Version"] == "2.4.1"
+    # 以学习端构建版本核对两个入口，避免只比较同一份发布清单。
+    app_config = Path(__file__).resolve().parents[1] / "child-tauri/src-tauri/tauri.conf.json"
+    version = json.loads(app_config.read_text(encoding="utf-8"))["version"]
+    assert rel_data["Version"] == version
     assert len(rel_data["Sha256"]) == 64 and rel_data["Size"] > 0
     dl_exe = dev_client.get("/download/setup")
     assert dl_exe.status_code == 200
     assert hashlib.sha256(dl_exe.data).hexdigest() == rel_data["Sha256"]
 
     web_rel = parent.get("/api/v1/release").get_json()
-    assert web_rel["ok"] is True and web_rel["release"]["Version"] == "2.4.1"
+    assert web_rel["ok"] is True and web_rel["release"]["Version"] == version
 
 
 def test_zip_upload_sync_pause_logs_usage_presets_passwords_and_store(tmp_path: Path):

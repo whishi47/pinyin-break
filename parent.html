@@ -27,7 +27,7 @@
     <div class="brand"><span>{{ icon('keyboard-fill') }}</span>学习休息站</div>
     <span class="nav-title">家长后台</span>
     <button type="button" class="plain" data-dialog="help">{{ icon('help') }}使用指南</button>
-    <a class="download" href="/assets/PinyinBreak-Setup.exe" download>{{ icon('download') }}下载孩子端</a>
+    <a class="download" href="/assets/PinyinBreak-Setup.exe" download>{{ icon('download') }}下载学习端</a>
   </nav>
 </header>
 <main class="wrap">
@@ -44,7 +44,7 @@
       </div>
       <div class="device-info">
         <div class="device-heading"><h2>孩子的电脑</h2><span id="online" class="signal {{ 'live' if online }}">{{ '在线' if online else '离线' if status else '未连接' }}</span></div>
-        <p id="lastSeen">{{ '上次同步 ' ~ latest if latest else '安装孩子端后即可查看游戏用时' }}</p>
+        <p id="lastSeen">{{ '上次同步 ' ~ latest if latest else '安装学习端后即可查看游戏用时' }}</p>
         <button class="primary compact" data-dialog="connect">{{ icon('link') }}<span id="connectLabel">{{ '管理连接' if status else '连接孩子电脑' }}</span></button>
       </div>
     </div>
@@ -115,7 +115,7 @@
           <p>每轮按顺序学习一章，未看完下次续播。支持 1 / 1.25 / 1.5 倍速，不可跳过片段；检测不到人脸时暂停。</p>
         </fieldset>
         <div class="publish">
-          <p id="publishHint">发布后，孩子端联网时自动同步。</p>
+          <p id="publishHint">发布后，学习端联网时自动同步。</p>
           <button class="primary" type="submit">{{ icon('check') }}发布设置</button>
         </div>
       </form>
@@ -162,12 +162,12 @@
 {% endmacro %}
 {% call dialog('connect','连接孩子电脑') %}
   <ol>
-    <li><strong>安装 Windows 孩子端</strong>
-      <p>把 <a class="inline" href="/assets/PinyinBreak-Setup.exe" download>学习休息站 2.3 安装包</a> 复制到孩子电脑，在孩子的账户下运行。升级前先从托盘退出旧版。</p></li>
+    <li><strong>安装 Windows 学习端</strong>
+      <p>把 <a class="inline" href="/assets/PinyinBreak-Setup.exe" download>学习端安装包</a> 复制到孩子电脑，在孩子的账户下运行。升级前先从托盘退出旧版。</p></li>
     <li><strong>确认要计时的游戏</strong>
       <p>在「游戏计时」确认公共桌面的 JJ斗地主.lnk。也可以先配对，进入牌桌后再点「从窗口选择」。</p></li>
     <li><strong>输入一次性配对码</strong>
-      <p>孩子端打开「设备配对」，输入下方数字并点「立即配对」。首次使用请设置 6–12 位家长 PIN，点「保存设置」。</p>
+      <p>学习端打开「设备配对与安全」，输入下方数字并点「立即配对」。首次使用请设置 6–12 位家长 PIN，点「保存设置」。</p>
       <div class="pinbox"><output id="pairDigits">•••• ••••</output><button class="primary" id="issue">生成配对码</button></div>
       <p id="expires" role="status">配对码有效期 10 分钟，仅可使用一次。</p>
     </li>
@@ -182,13 +182,13 @@
   </details>
 {% endcall %}
 {% call dialog('game','设置 JJ 斗地主计时') %}
-  <p>在孩子电脑打开「学习休息站 → 家长设置」。首次安装会自动查找这个快捷方式，也可以手动粘贴。</p>
+  <p>在孩子电脑打开「学习端 → 家长设置」。首次安装会自动查找这个快捷方式，也可以手动粘贴。</p>
   <code>C:\Users\Public\Desktop\JJ斗地主.lnk</code>
   <p>确认下方显示了对应的 .exe，勾选「启用游戏计时」并保存。进入牌桌约 10 秒，在后台查看本轮已用时间。</p>
   <p>如果时间始终没有增加，保持牌桌打开，在孩子电脑点「从窗口选择」，选中正在对局的窗口后保存。独立游戏的标题关键词可以留空。</p>
 {% endcall %}
 {% call dialog('help','使用指南') %}
-  <h3>连接设备</h3><p>在孩子电脑安装孩子端，使用限时配对码连接。每个后台支持一台孩子电脑。</p>
+  <h3>连接设备</h3><p>在孩子电脑安装学习端，使用限时配对码连接。每个后台支持一台孩子电脑。</p>
   <h3>设置学习内容</h3><p>拼音内置 500+ 题，自定义拼音题库用汉字、拼音两列，数学/英语/通用问答用题目、答案两列。AI 启蒙内置 15 课 WorkBuddy 0→1 阅读与选择题，答错跳下一题并稍后重考，每错 3 次自动加 1 题防止乱点。视频模式需选择 MP4。</p>
   <h3>发布与控制</h3><p>设置发布后自动同步，正在进行的任务结束后应用。即时操作在两分钟内有效。后台每五秒刷新一次状态。</p>
   <button class="primary" data-dialog="connect">连接孩子电脑</button>

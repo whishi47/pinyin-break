@@ -22,8 +22,8 @@
    vim /etc/pinyin-break-saas.env
    ```
    - 填好 `MYSQL_*`、`ADMIN_USERNAME`、`ADMIN_PASSWORD`。
-   - **重要（免重装现有孩子端）**：把 `TLS_CERT_PATH=/var/lib/pinyin-break-parent/server.crt` 和 `TLS_KEY_PATH=/var/lib/pinyin-break-parent/server.key` 取消注释，沿用原证书指纹，孩子电脑已安装的 2.3 客户端立刻能配对。
-   - **阿里云安全组**放行 TCP `8765`（或通过 Nginx `80/443` 反代到 `127.0.0.1:8765`）以及 TCP `8766`（孩子端同步）。
+   - **重要（免重装现有学习端）**：把 `TLS_CERT_PATH=/var/lib/pinyin-break-parent/server.crt` 和 `TLS_KEY_PATH=/var/lib/pinyin-break-parent/server.key` 取消注释，沿用原证书指纹，孩子电脑已安装的 2.3 客户端立刻能配对。
+   - **阿里云安全组**放行 TCP `8765`（或通过 Nginx `80/443` 反代到 `127.0.0.1:8765`）以及 TCP `8766`（学习端同步）。
 
 4. **配置 systemd 启动**：
    ```bash

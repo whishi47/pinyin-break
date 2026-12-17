@@ -21,7 +21,7 @@
     </el-card>
 
     <el-alert type="success" :closable="false"
-      title="所有进阶版、Plus 版和空间扩容卡均自动包含基础版永久买断权益，无需先买基础版；年卡到期后自动保底基础版 500MB，已上传素材和孩子端本地学习不受影响。" />
+      title="所有进阶版、Plus 版和空间扩容卡均自动包含基础版永久买断权益，无需先买基础版；年卡到期后自动保底基础版 500MB，已上传素材和学习端本地学习不受影响。" />
 
     <!-- Commercial Pricing Cards -->
     <el-row :gutter="16">
@@ -139,7 +139,7 @@ const plans = computed(() => [
     badge: '按需叠加',
     price: `${store.value.price_addon_2g || '¥19/年'} (+2GB) · ${store.value.price_addon_5g || '¥39/年'} (+5GB)`,
     desc: '空间不够时随时叠加，同样自动包含基础激活并放宽单文件上限至 512 MB',
-    features: ['+2 GB 或 +5 GB 灵活叠加', '单文件最高放宽至 512 MB', '孩子端本地缓存只拉一次', '支持多张扩容卡累计叠加'],
+    features: ['+2 GB 或 +5 GB 灵活叠加', '单文件最高放宽至 512 MB', '学习端本地缓存只拉一次', '支持多张扩容卡累计叠加'],
     btnText: '购买扩容包',
     featured: false,
   },

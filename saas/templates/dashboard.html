@@ -26,7 +26,7 @@
         </div>
         <p class="muted small">
           单文件上限 {{ entitlement.single_file_limit_bytes | bytes }} · 可绑 {{ entitlement.max_devices }} 台电脑 ·
-          孩子端自动本地缓存，只下载一次不费流量
+          学习端自动本地缓存，只下载一次不费流量
         </p>
       </div>
     {% endif %}
@@ -42,7 +42,7 @@
 {% if not entitlement.active %}
   <section class="card onboarding-card">
     <h2>激活你的家庭控制台</h2>
-    <p class="muted">输入购买的卡密即可立即解锁全部功能。孩子端支持中文拼音、数学、英语、通用问答、AI 启蒙及自定义视频课程。</p>
+    <p class="muted">输入购买的卡密即可立即解锁全部功能。学习端支持中文拼音、数学、英语、通用问答、AI 启蒙及自定义视频课程。</p>
     <div class="tier-grid">
       <div class="tier-item">
         <h3>基础版（一次性买断）</h3>
@@ -76,7 +76,7 @@
       </div>
     </div>
     <div class="action-row">
-      <a href="{{ url_for('download_setup') }}" class="btn-secondary">先下载 Windows 孩子端安装包</a>
+      <a href="{{ url_for('download_setup') }}" class="btn-secondary">先下载 Windows 学习端安装包</a>
     </div>
   </section>
 {% else %}
@@ -144,7 +144,7 @@
       </div>
       <div class="pin-display">
         <output id="pairCodeOut">•••• ••••</output>
-        <p id="pairExpiresText" class="muted small">点击上方按钮生成 8 位数字，在孩子端「设备配对」输入即可（10 分钟有效）。</p>
+        <p id="pairExpiresText" class="muted small">点击上方按钮生成 8 位数字，在学习端「设备配对与安全」输入即可（10 分钟有效）。</p>
       </div>
       {% if active_device and full_pairing %}
         <details class="small muted">

@@ -451,7 +451,7 @@ internal sealed class InstallWizardForm : Form
         };
         Label subtitle = new Label
         {
-            Text = "Windows 孩子端标准安装向导 · 支持自定义安装目录与一键静默更新",
+            Text = "Windows 学习端标准安装向导 · 支持自定义安装目录与一键静默更新",
             ForeColor = Color.FromArgb(224, 240, 255),
             Font = new Font("Microsoft YaHei UI", 9f),
             AutoSize = true,

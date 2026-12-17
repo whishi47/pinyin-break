@@ -851,7 +851,7 @@ fn library_exchange() -> Result<()> {
     pending.push(model::UploadAsset {
         id: String::new(),
         file: bank.to_string_lossy().into_owned(),
-        name: "孩子端题库.csv".into(),
+        name: "学习端题库.csv".into(),
     });
     pending.push(model::UploadAsset {
         id: String::new(),

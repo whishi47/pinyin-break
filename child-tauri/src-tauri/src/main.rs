@@ -168,7 +168,7 @@ fn run() -> Result<()> {
         );
         ensure!(
             !handle.is_null() && GetLastError() != ERROR_ALREADY_EXISTS,
-            "学习休息站已在运行，请从通知区打开。"
+            "学习端已在运行，请从通知区打开。"
         );
     }
     let engine = Engine::load()?;
@@ -199,7 +199,7 @@ fn run() -> Result<()> {
             let menu = Menu::with_items(app, &[&settings, &exit])?;
             TrayIconBuilder::with_id("child")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("学习休息站")
+                .tooltip("学习端")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| open(app, event.id.as_ref() == "exit"))
@@ -251,7 +251,7 @@ fn main() {
             MessageBoxW(
                 std::ptr::null_mut(),
                 native::wide(&err.to_string()).as_ptr(),
-                native::wide("学习休息站").as_ptr(),
+                native::wide("学习端").as_ptr(),
                 MB_ICONERROR,
             );
         }

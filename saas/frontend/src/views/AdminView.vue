@@ -179,7 +179,7 @@
       <template v-if="activeTab === 'settings'">
         <el-form :model="storeForm" label-position="top" v-loading="settingsLoading" style="max-width: 760px;">
           <el-form-item label="顶部全局公告（留空则不显示，所有家长登录后可见）">
-            <el-input v-model="storeForm.announcement" placeholder="例如：新版孩子端 v2.4.1 已发布，支持一键检查更新！" clearable />
+            <el-input v-model="storeForm.announcement" placeholder="例如：新版学习端 已发布，支持一键检查更新！" clearable />
           </el-form-item>
           <el-form-item label="官方购卡链接（闲鱼 / 淘宝 / 发卡网 URL，留空则仅展示客服联系文案）">
             <el-input v-model="storeForm.buy_url" placeholder="https://..." clearable />
