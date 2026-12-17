@@ -21,3 +21,6 @@ ssh_session.py
 keep_parent_open.py
 private_desktop.py
 
+# 供孩子电脑下载的已验证安装包
+!assets/PinyinBreak-Setup.exe
+
