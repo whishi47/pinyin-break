@@ -75,10 +75,27 @@ def log_audit(
         pass
 
 
-def record_daily_usage(cur, device_id: int, today_seconds: int, lesson: str) -> None:
+def record_daily_usage(
+    cur,
+    device_id: int,
+    today_seconds: int,
+    lesson: str,
+    client_date: str | None = None,
+    now_china: datetime | None = None,
+) -> None:
     china = timezone(timedelta(hours=8))
-    stat_date = datetime.now(china).strftime("%Y-%m-%d")
+    china_now = now_china or datetime.now(china)
+    server_date = china_now.strftime("%Y-%m-%d")
+    stat_date = server_date
+    if client_date and len(client_date) == 10:
+        try:
+            parsed_client = datetime.strptime(client_date, "%Y-%m-%d").date()
+            if abs((parsed_client - china_now.date()).days) <= 1:
+                stat_date = client_date
+        except ValueError:
+            pass
     now = utcnow()
+    safe_today = max(0, today_seconds)
     existing = cur.execute(
         "SELECT game_seconds, lesson_count, last_lesson FROM daily_usage WHERE device_id = %s AND stat_date = %s",
         (device_id, stat_date),
@@ -90,13 +107,18 @@ def record_daily_usage(cur, device_id: int, today_seconds: int, lesson: str) -> 
             INSERT INTO daily_usage (device_id, stat_date, game_seconds, lesson_count, last_lesson, updated_at)
             VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (device_id, stat_date, max(0, today_seconds), initial_lessons, lesson, now),
+            (device_id, stat_date, safe_today, initial_lessons, lesson, now),
         )
     else:
         prev_seconds = int(existing["game_seconds"] or 0)
         prev_lessons = int(existing["lesson_count"] or 0)
         prev_last = existing["last_lesson"] or "None"
-        next_seconds = max(prev_seconds, max(0, today_seconds))
+        # 若孩子端在午夜刚过 10 分钟内完成跨天归零（时钟略慢于服务器），以孩子端归零后的真实新值为准，避免被昨日旧值锁死
+        midnight_window = china_now.hour == 0 and china_now.minute < 10
+        if midnight_window and safe_today < prev_seconds:
+            next_seconds = safe_today
+        else:
+            next_seconds = max(prev_seconds, safe_today)
         triggered = prev_last == "None" and lesson in ("Typing", "Video", "Choice")
         next_lessons = prev_lessons + (1 if triggered else 0)
         cur.execute(

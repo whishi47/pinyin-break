@@ -631,4 +631,37 @@ def test_zip_upload_sync_pause_logs_usage_presets_passwords_and_store(tmp_path: 
     assert me["store"]["price_pro"] == "¥39 / 年"
 
 
+def test_midnight_rollover_daily_usage_with_clock_skew(tmp_path: Path):
+    from datetime import datetime, timezone
+    from saas.services import record_daily_usage
+
+    config = _make_config(tmp_path, storage_backend="local")
+    db, _, _, _, _, _, _ = build_apps(config)
+    china = timezone(timedelta(hours=8))
+
+    with db.transaction() as cur:
+        t_just_after = datetime(2026, 12, 18, 0, 0, 1, tzinfo=china)
+        record_daily_usage(cur, 99, 362, "None", client_date=None, now_china=t_just_after)
+        t_rollover = datetime(2026, 12, 18, 0, 0, 6, tzinfo=china)
+        record_daily_usage(cur, 99, 5, "None", client_date=None, now_china=t_rollover)
+        row = cur.execute(
+            "SELECT game_seconds FROM daily_usage WHERE device_id = %s AND stat_date = %s",
+            (99, "2026-12-18"),
+        ).fetchone()
+        assert row["game_seconds"] == 5
+
+        record_daily_usage(cur, 100, 400, "None", client_date="2026-12-17", now_china=t_just_after)
+        record_daily_usage(cur, 100, 12, "None", client_date="2026-12-18", now_china=t_rollover)
+        r17 = cur.execute(
+            "SELECT game_seconds FROM daily_usage WHERE device_id = %s AND stat_date = %s",
+            (100, "2026-12-17"),
+        ).fetchone()
+        r18 = cur.execute(
+            "SELECT game_seconds FROM daily_usage WHERE device_id = %s AND stat_date = %s",
+            (100, "2026-12-18"),
+        ).fetchone()
+        assert r17["game_seconds"] == 400
+        assert r18["game_seconds"] == 12
+
+
 

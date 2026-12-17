@@ -504,7 +504,7 @@ impl Session {
 }
 
 pub fn status(s: &Session, playing: bool) -> Vec<u8> {
-    json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,
+    json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,"Date":today().date_naive().to_string(),
 "Game":Path::new(&s.settings.game_path).file_name().unwrap_or_default().to_string_lossy(),
 "Timing":if !s.settings.enabled{"disabled"}else if playing{"playing"}else{"idle"},
 "Lesson":if s.practice_required{s.active_lesson.as_str()}else{"None"},
@@ -877,7 +877,8 @@ mod tests {
         let report: serde_json::Value = serde_json::from_slice(&status(&s, false)).unwrap();
         assert_eq!(report["Lesson"], "None");
         assert_eq!(report["Command"], 2);
-        assert_eq!(report.as_object().unwrap().len(), 7);
+        assert_eq!(report["Date"].as_str().unwrap().len(), 10);
+        assert_eq!(report.as_object().unwrap().len(), 8);
     }
 
     #[test]
@@ -900,6 +901,33 @@ mod tests {
         assert!(is_newer_version("3.0.0", "2.9.9"));
         assert!(!is_newer_version("2.4.0", "2.4.0"));
         assert!(!is_newer_version("2.3.9", "2.4.0"));
+    }
+
+    #[test]
+    fn continues_counting_across_midnight_rollover() {
+        use chrono::{FixedOffset, NaiveDate, TimeZone};
+        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+        let mut s = Session::default();
+        let dec17 = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let dec18 = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+
+        let t1 = tz.from_local_datetime(&dec17.and_hms_milli_opt(23, 59, 59, 900).unwrap()).unwrap();
+        s.record_at(500, t1);
+        assert_eq!(s.total_on(dec17), 500);
+        assert_eq!(s.total_on(dec18), 0);
+
+        // Cross midnight: 100ms belongs to Dec 17, 100ms belongs to Dec 18
+        let t2 = tz.from_local_datetime(&dec18.and_hms_milli_opt(0, 0, 0, 100).unwrap()).unwrap();
+        s.record_at(200, t2);
+        assert_eq!(s.total_on(dec17), 600);
+        assert_eq!(s.total_on(dec18), 100);
+        assert_eq!(s.round_milliseconds, 700);
+
+        // Continue playing at 00:05:00
+        let t3 = tz.from_local_datetime(&dec18.and_hms_milli_opt(0, 5, 0, 0).unwrap()).unwrap();
+        s.record_at(1000, t3);
+        assert_eq!(s.total_on(dec18), 1100);
+        assert_eq!(s.round_milliseconds, 1700);
     }
 
     #[test]

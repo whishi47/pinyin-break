@@ -68,10 +68,30 @@
         </template>
 
         <el-row :gutter="12" style="margin-bottom: 16px;">
-          <el-col :xs="12" :sm="6"><el-statistic title="今日游戏用时" :value="fmtDuration(dash.status?.Today)" /></el-col>
-          <el-col :xs="12" :sm="6"><el-statistic title="本轮已用" :value="fmtDuration(dash.status?.Round)" /></el-col>
-          <el-col :xs="12" :sm="6"><el-statistic title="当前任务" :value="dash.online ? (lessonMap[dash.status?.Lesson] || '暂无任务') : '—'" /></el-col>
-          <el-col :xs="12" :sm="6"><el-statistic title="监测游戏程序" :value="dash.status?.Game || '等待连接'" /></el-col>
+          <el-col :xs="12" :sm="6">
+            <el-statistic title="今日游戏用时" :value="fmtDuration(dash.status?.Today)" />
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-statistic title="本轮已用" :value="fmtDuration(dash.status?.Round)" />
+            <el-text v-if="dash.status?.Round > (dash.status?.Today || 0)" type="info" size="small">含跨天未满一轮累计</el-text>
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-statistic title="当前任务" :value="dash.online ? (lessonMap[dash.status?.Lesson] || '暂无任务') : '—'" />
+          </el-col>
+          <el-col :xs="12" :sm="6">
+            <el-statistic title="监测游戏程序" :value="dash.status?.Game || '等待连接'" />
+            <div v-if="dash.online && dash.status?.Timing" style="margin-top: 4px;">
+              <el-tag v-if="dash.status.Timing === 'playing'" type="success" size="small">正在计时中</el-tag>
+              <el-tooltip
+                v-else-if="dash.status.Timing === 'idle'"
+                content="游戏窗口当前未处于前台。如果孩子已进入牌桌/对局却一直显示此状态，请在孩子电脑打开对局后使用「从窗口选择」重新绑定对局窗口。"
+                placement="top"
+              >
+                <el-tag type="info" size="small" style="cursor: help;">等待游戏进入前台</el-tag>
+              </el-tooltip>
+              <el-tag v-else-if="dash.status.Timing === 'disabled'" type="danger" size="small">计时已关闭</el-tag>
+            </div>
+          </el-col>
         </el-row>
 
         <el-alert v-if="dash.transferring && !dash.sync_paused" type="info" show-icon :closable="false" style="margin-bottom: 14px;"

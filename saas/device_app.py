@@ -141,13 +141,14 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         if timing in ("playing", "idle", "disabled"):
             status["Timing"] = timing
 
+        client_date = payload.get("Date") if isinstance(payload.get("Date"), str) else None
         device_id = g.device["id"]
         with db.transaction() as cur:
             cur.execute(
                 "UPDATE devices SET status_json = %s, last_seen_at = %s WHERE id = %s",
                 (json.dumps(status, ensure_ascii=False), utcnow(), device_id),
             )
-            record_daily_usage(cur, device_id, int(status["Today"]), str(status["Lesson"]))
+            record_daily_usage(cur, device_id, int(status["Today"]), str(status["Lesson"]), client_date=client_date)
             fresh = cur.execute(
                 "SELECT policy_json, command_json FROM devices WHERE id = %s",
                 (device_id,),

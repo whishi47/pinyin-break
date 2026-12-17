@@ -326,7 +326,10 @@ impl Session {
         Ok(())
     }
     pub fn total(&self) -> u64 {
-        let date = today().date_naive().to_string();
+        self.total_on(today().date_naive())
+    }
+    pub fn total_on(&self, date: chrono::NaiveDate) -> u64 {
+        let date = date.to_string();
         self.days
             .totals
             .iter()
@@ -335,8 +338,10 @@ impl Session {
             .sum()
     }
     pub fn record(&mut self, ms: u64) {
+        self.record_at(ms, today());
+    }
+    pub fn record_at(&mut self, ms: u64, now: chrono::DateTime<FixedOffset>) {
         self.round_milliseconds += ms;
-        let now = today();
         let current = ms.min(
             now.num_seconds_from_midnight() as u64 * 1000 + now.timestamp_subsec_millis() as u64,
         );
