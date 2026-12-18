@@ -100,7 +100,7 @@ impl Engine {
                                     .map(str::to_owned)
                             })
                             .collect();
-                        let dir = self.dir.join("Remote");
+                        let dir = self.s.settings.material_root(&self.dir).join("Remote");
                         let pending = self.s.pending_uploads.clone();
                         let (tx, rx) = channel();
                         self.remote.assets = Some(rx);

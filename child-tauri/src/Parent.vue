@@ -82,6 +82,12 @@ const rules = {
 }
 const formEl = ref()
 
+async function chooseStorage(useDefault) {
+  const dir = useDefault ? await settings('defaultStorage') : await invoke('pick', { kind: 'storage' })
+  // 取消系统目录对话框时保留未提交的设置。
+  if (dir) state.value.storage = dir
+}
+
 async function run(fn) {
   if (busy.value) return
   busy.value = true
@@ -454,6 +460,16 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
           </section>
           <section class="box" v-if="tab === 4">
             <div class="row">
+              <h3>素材存放位置</h3>
+              <div class="grow" />
+              <el-button link @click="run(() => chooseStorage(true))">恢复默认</el-button>
+              <el-button type="primary" plain :disabled="busy" @click="run(() => chooseStorage(false))">选择文件夹</el-button>
+            </div>
+            <el-input readonly :model-value="state.storage" :title="state.storage" />
+            <p>保存后，新下载的素材和待上传题库写入此处。原有文件和学习记录保留在原位置。</p>
+          </section>
+          <section class="box" v-if="tab === 4">
+            <div class="row">
               <h3><el-icon><Cloudy /></el-icon>共享素材库</h3>
               <div class="grow" />
               <el-button :icon="Refresh" @click="run(loadLibrary)">刷新列表</el-button>
@@ -508,7 +524,7 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
       <footer>
         <el-button link type="primary" :icon="Refresh" :disabled="busy" @click="run(() => check(false))"
           >检查更新</el-button
-        ><span class="tip">v{{ state.version }}</span>
+        >
         <div class="grow" />
         <el-button :disabled="busy" @click="run(() => auth('close'))">取消</el-button
         ><el-button type="primary" :icon="Check" :loading="busy" @click="run(save)">保存设置</el-button>

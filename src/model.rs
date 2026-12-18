@@ -46,6 +46,7 @@ pub struct VideoTitle {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
+    pub material_dir: String,
     pub selected_tasks: Vec<String>,
     pub video_titles: Vec<VideoTitle>,
     pub subject: String,
@@ -65,6 +66,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            material_dir: String::new(),
             selected_tasks: vec![],
             video_titles: vec![],
             subject: "Pinyin".into(),
@@ -84,6 +86,15 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// 旧记录缺省时沿用原缓存位置，账号和学习记录始终留在本机数据目录。
+    pub fn material_root(&self, data: &Path) -> std::path::PathBuf {
+        if self.material_dir.is_empty() {
+            data.to_owned()
+        } else {
+            self.material_dir.clone().into()
+        }
+    }
+
     /// 云端视频保留上传名称，本机视频使用原文件名显示。
     pub fn video_name(&self, file: &str) -> String {
         let name = self
@@ -802,4 +813,20 @@ pub fn builtin(subject: &str) -> Lines {
         _ => include_bytes!("builtin.csv").as_slice(),
     };
     parse(data, b',').expect("内置题库格式有效")
+}
+
+#[test]
+fn material_location_survives_restart_without_relocating_session() {
+    let data = std::env::temp_dir().join(format!("pb-{}", rand::random::<u64>()));
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("session.xml"), "<Session><Settings><GamePath>old.exe</GamePath></Settings></Session>").unwrap();
+    let mut s = Session::load(&data).unwrap();
+    assert_eq!(s.settings.material_root(&data), data);
+    let cache = data.join("素材 & 视频");
+    s.settings.material_dir = cache.to_string_lossy().into_owned();
+    s.save(&data).unwrap();
+    let loaded = Session::load(&data).unwrap();
+    assert_eq!(loaded.settings.material_root(&data), cache);
+    assert_eq!(loaded.settings.game_path, "old.exe");
+    fs::remove_dir_all(data).unwrap();
 }

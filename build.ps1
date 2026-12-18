@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '学习端 Tauri 2 熊猫阅读主题；修复跨午夜时钟偏移统计锁死、同步暂停保留已缓存素材列表、视频倍速兼容回退，保留原有配对和学习进度。'
+                notes = '学习端支持自行选择素材存放位置，保留已有配对、题库、视频章节和学习进度。'
                 sha256 = $hash
                 size = $package.Length
             }

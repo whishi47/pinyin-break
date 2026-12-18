@@ -6,6 +6,7 @@ use std::{fs, path::Path};
 pub(super) struct Draft {
     bank: Lines,
     imported: bool,
+    material_dir: String,
     videos: Vec<UploadAsset>,
     release: Option<cloud::ReleaseInfo>,
     busy: bool,
@@ -93,12 +94,13 @@ fn view(e: &mut Engine) -> Value {
     e.panel = Some(Draft {
         bank: c.question_bank.clone(),
         imported: false,
+        material_dir: c.material_dir.clone(),
         videos,
         release: None,
         busy: false,
     });
     json!({"status":e.status(),"version":env!("CARGO_PKG_VERSION"),"hasPin":!c.pin_hash.is_empty(),
-        "subjects":SUBJECTS,"rows":rows,"bank":c.question_bank.rows.len(),
+        "storage":c.material_root(&e.dir),"subjects":SUBJECTS,"rows":rows,"bank":c.question_bank.rows.len(),
         "form":{"game":c.game_path,"title":c.title_keyword,"minutes":c.limit_minutes,"count":c.practice_length,
         "enabled":c.enabled,"autorun":c.start_with_windows,"mode":c.lesson_mode,"subject":c.subject,
         "tasks":c.selected_tasks,"pin":"","confirm":""}})
@@ -214,7 +216,18 @@ fn save(e: &mut Engine, f: Form) -> Result<()> {
         });
         c.video_paths.files.push(file);
     }
-    next.queue_imports(&e.dir, imports, d.imported)?;
+    c.material_dir.clone_from(&d.material_dir);
+    let root = c.material_root(&e.dir);
+    if c.material_dir != e.s.settings.material_dir {
+        for folder in ["Remote", "Outbox"] {
+            let dir = root.join(folder);
+            fs::create_dir_all(&dir).context("无法创建素材目录")?;
+            let path = dir.join(format!(".probe-{}", rand::random::<u64>()));
+            fs::File::create_new(&path).context("素材目录不可写，请选择其他位置")?;
+            fs::remove_file(path).context("素材目录缺少删除权限")?;
+        }
+    }
+    next.queue_imports(&root, imports, d.imported)?;
     native::set_autorun(f.autorun).context("无法更新开机自启")?;
     if next.save(&e.dir).is_err() {
         native::set_autorun(e.s.settings.start_with_windows)?;
@@ -268,6 +281,10 @@ pub fn settings(window: WebviewWindow, action: String, data: Value) -> Response 
             "save" => {
                 save(e, serde_json::from_value(data).context("请完整填写设置")?)?;
                 window.hide()?;
+            }
+            "defaultStorage" => {
+                e.panel.as_mut().unwrap().material_dir.clear();
+                return Ok(json!(e.dir));
             }
             "reset" => {
                 let draft = e.panel.as_mut().unwrap();
@@ -339,6 +356,18 @@ pub fn pick(window: WebviewWindow, kind: String) -> Response {
                     return with_engine(app, |e| {
                         e.guard(w)?;
                         bank(e, &file, true)
+                    });
+                }
+                "storage" => {
+                    let Some(folder) = native::choose_folder(owner)? else {
+                        return Ok(Value::Null);
+                    };
+                    return with_engine(app, |e| {
+                        e.guard(w)?;
+                        // 缓存淘汰仅作用于专属子目录。
+                        let path = folder.join("PinyinBreak-Materials");
+                        e.panel.as_mut().unwrap().material_dir = path.to_string_lossy().into_owned();
+                        Ok(json!(path))
                     });
                 }
                 "folder" => {
