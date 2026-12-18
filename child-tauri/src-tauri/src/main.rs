@@ -41,6 +41,8 @@ struct Engine {
     quitting: bool,
     saving_failed: bool,
     playing: bool,
+    active_game: Option<String>,
+    tracker: native::GameTracker,
     dirty: bool,
     last: Instant,
     saved: Instant,
@@ -63,6 +65,8 @@ impl Engine {
             quitting: false,
             saving_failed: false,
             playing: false,
+            active_game: None,
+            tracker: native::GameTracker::new(),
             dirty: false,
             last: now,
             saved: now,
@@ -104,8 +108,10 @@ impl Engine {
             self.dirty = true;
         }
         let fg = unsafe { GetForegroundWindow() };
-        let game = unsafe { native::matches_game(fg, &self.s.settings) };
+        let matched = unsafe { self.tracker.match_foreground(fg, &self.s.settings) };
+        let game = matched.is_some();
         self.playing = game && !self.s.practice_required;
+        self.active_game = if self.playing { matched } else { None };
         self.sync(app);
         if self.s.due() {
             self.s.start();

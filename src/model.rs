@@ -51,6 +51,7 @@ pub struct Settings {
     pub video_titles: Vec<VideoTitle>,
     pub subject: String,
     pub game_path: String,
+    pub extra_games: Vec<String>,
     pub title_keyword: String,
     pub limit_minutes: u64,
     pub practice_length: usize,
@@ -71,6 +72,7 @@ impl Default for Settings {
             video_titles: vec![],
             subject: "Pinyin".into(),
             game_path: String::new(),
+            extra_games: vec![],
             title_keyword: String::new(),
             limit_minutes: 30,
             practice_length: 24,
@@ -86,6 +88,21 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// 返回所有已配置的游戏可执行文件路径（主目标 + 额外游戏/子游戏）。
+    pub fn all_game_paths(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        if !self.game_path.trim().is_empty() {
+            out.push(self.game_path.trim());
+        }
+        for path in &self.extra_games {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() && !out.iter().any(|p| p.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed);
+            }
+        }
+        out
+    }
+
     /// 旧记录缺省时沿用原缓存位置，账号和学习记录始终留在本机数据目录。
     pub fn material_root(&self, data: &Path) -> std::path::PathBuf {
         if self.material_dir.is_empty() {
@@ -235,6 +252,7 @@ pub struct Session {
     pub video_position_milliseconds: u64,
     pub remote_revision: u64,
     pub last_remote_command: u64,
+    pub timer_reset_seq: u64,
 }
 pub fn today() -> chrono::DateTime<FixedOffset> {
     chrono::Utc::now().with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap())
@@ -350,6 +368,20 @@ impl Session {
     }
     pub fn record(&mut self, ms: u64) {
         self.record_at(ms, today());
+    }
+    /// 仅清零本轮已用游戏计时，保留今日累计时长。
+    pub fn reset_round(&mut self) {
+        self.round_milliseconds = 0;
+    }
+    /// 清零今日累计游戏时长与本轮计时，并递增重置序号以便云端同步归零。
+    pub fn reset_today(&mut self) {
+        self.reset_today_on(today().date_naive());
+    }
+    pub fn reset_today_on(&mut self, date: chrono::NaiveDate) {
+        self.round_milliseconds = 0;
+        let prefix = date.to_string();
+        self.days.totals.retain(|x| !x.day.starts_with(&prefix));
+        self.timer_reset_seq = self.timer_reset_seq.saturating_add(1);
     }
     pub fn record_at(&mut self, ms: u64, now: chrono::DateTime<FixedOffset>) {
         self.round_milliseconds += ms;

@@ -142,13 +142,30 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
             status["Timing"] = timing
 
         client_date = payload.get("Date") if isinstance(payload.get("Date"), str) else None
+        raw_reset = payload.get("TimerReset", 0)
+        try:
+            timer_reset = bounded(raw_reset, 0, 2147483647, "设备状态格式有误")
+        except ValueError:
+            timer_reset = 0
+        status["TimerReset"] = timer_reset
         device_id = g.device["id"]
         with db.transaction() as cur:
+            prev_row = cur.execute("SELECT status_json FROM devices WHERE id = %s", (device_id,)).fetchone()
+            prev_status = json.loads(prev_row["status_json"]) if (prev_row and prev_row.get("status_json")) else {}
+            prev_timer_reset = int(prev_status.get("TimerReset", 0) or 0)
+            force_reset = timer_reset > prev_timer_reset
             cur.execute(
                 "UPDATE devices SET status_json = %s, last_seen_at = %s WHERE id = %s",
                 (json.dumps(status, ensure_ascii=False), utcnow(), device_id),
             )
-            record_daily_usage(cur, device_id, int(status["Today"]), str(status["Lesson"]), client_date=client_date)
+            record_daily_usage(
+                cur,
+                device_id,
+                int(status["Today"]),
+                str(status["Lesson"]),
+                client_date=client_date,
+                force_reset=force_reset,
+            )
             fresh = cur.execute(
                 "SELECT policy_json, command_json FROM devices WHERE id = %s",
                 (device_id,),

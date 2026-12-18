@@ -497,22 +497,37 @@ impl Session {
                 && (c.action != "start" || !self.settings.pin_hash.is_empty())
         }) {
             self.last_remote_command = cmd.id;
-            if cmd.action == "release" && self.practice_required {
-                self.finish()
-            }
-            if cmd.action == "start" {
-                self.start()
+            match cmd.action.as_str() {
+                "release" if self.practice_required => self.finish(),
+                "start" => self.start(),
+                "reset_round" => self.reset_round(),
+                "reset_today" => self.reset_today(),
+                _ => {}
             }
         }
     }
 }
 
 pub fn status(s: &Session, playing: bool) -> Vec<u8> {
+    status_with_game(s, playing, None)
+}
+
+pub fn status_with_game(s: &Session, playing: bool, active_game: Option<&str>) -> Vec<u8> {
+    let game_file = active_game
+        .filter(|g| !g.trim().is_empty())
+        .or_else(|| {
+            if !s.settings.game_path.trim().is_empty() {
+                Some(s.settings.game_path.as_str())
+            } else {
+                s.settings.extra_games.first().map(String::as_str)
+            }
+        })
+        .unwrap_or("");
     json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,"Date":today().date_naive().to_string(),
-"Game":Path::new(&s.settings.game_path).file_name().unwrap_or_default().to_string_lossy(),
+"Game":Path::new(game_file).file_name().unwrap_or_default().to_string_lossy(),
 "Timing":if !s.settings.enabled{"disabled"}else if playing{"playing"}else{"idle"},
 "Lesson":if s.practice_required{s.active_lesson.as_str()}else{"None"},
-"Revision":s.remote_revision,"Command":s.last_remote_command})
+"Revision":s.remote_revision,"Command":s.last_remote_command,"TimerReset":s.timer_reset_seq})
     .to_string()
     .into_bytes()
 }
@@ -889,7 +904,32 @@ mod tests {
         assert_eq!(report["Lesson"], "None");
         assert_eq!(report["Command"], 2);
         assert_eq!(report["Date"].as_str().unwrap().len(), 10);
-        assert_eq!(report.as_object().unwrap().len(), 8);
+        assert_eq!(report["TimerReset"], 0);
+        assert_eq!(report.as_object().unwrap().len(), 9);
+
+        // Remote reset_round and reset_today commands
+        s.record(180_000);
+        assert_eq!(s.round_milliseconds, 180_000);
+        assert_eq!(s.total(), 180_000);
+        s.apply_command(command(3, "reset_round", future));
+        assert_eq!(s.round_milliseconds, 0);
+        assert_eq!(s.total(), 180_000);
+        assert_eq!(s.timer_reset_seq, 0);
+
+        s.record(60_000);
+        s.apply_command(command(4, "reset_today", future));
+        assert_eq!(s.round_milliseconds, 0);
+        assert_eq!(s.total(), 0);
+        assert_eq!(s.timer_reset_seq, 1);
+
+        let sub_report: serde_json::Value = serde_json::from_slice(&status_with_game(
+            &s,
+            true,
+            Some(r"D:\QQGame\LordGame.exe"),
+        ))
+        .unwrap();
+        assert_eq!(sub_report["Game"], "LordGame.exe");
+        assert_eq!(sub_report["TimerReset"], 1);
     }
 
     #[test]

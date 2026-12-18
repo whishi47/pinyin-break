@@ -54,6 +54,8 @@ const tab = ref(0),
   busy = ref(false)
 const windows = ref([]),
   picking = ref(false),
+  pickingMode = ref('main'),
+  resetDialog = ref(false),
   search = ref(''),
   library = ref([]),
   update = ref(null)
@@ -106,6 +108,7 @@ function clear() {
   tab.value = 0
   update.value = null
   picking.value = false
+  resetDialog.value = false
   windows.value = library.value = []
   ElMessageBox.close()
 }
@@ -162,6 +165,10 @@ async function importItem(kind, id) {
     f.value.game = data
     return
   }
+  if (kind === 'extraGame') {
+    addExtraGame(data)
+    return
+  }
   if (data.rows) {
     for (const row of data.rows) if (!state.value.rows.some((v) => v.file === row.file)) state.value.rows.push(row)
     tab.value = 3
@@ -172,15 +179,44 @@ async function importItem(kind, id) {
     tab.value = 2
   }
 }
-async function chooseWindow() {
+function addExtraGame(path) {
+  const clean = (path || '').trim()
+  if (!clean) return
+  if (!f.value.extraGames) f.value.extraGames = []
+  const lower = clean.toLowerCase()
+  if (f.value.game?.toLowerCase() === lower || f.value.extraGames.some((x) => x.toLowerCase() === lower)) {
+    ElMessage.info('该游戏程序已在监测列表中')
+    return
+  }
+  if (f.value.extraGames.length >= 20) {
+    ElMessage.warning('最多添加 20 个额外游戏程序')
+    return
+  }
+  f.value.extraGames.push(clean)
+}
+function removeExtraGame(idx) {
+  f.value.extraGames.splice(idx, 1)
+}
+async function chooseWindow(mode = 'main') {
+  pickingMode.value = mode
   search.value = ''
   windows.value = await settings('windows')
   picking.value = true
 }
 function selectWindow(row) {
-  f.value.game = row[1]
-  f.value.title = row[0].includes('斗地主') ? '斗地主' : ''
+  if (pickingMode.value === 'extra') {
+    addExtraGame(row[1])
+  } else {
+    f.value.game = row[1]
+    f.value.title = ''
+  }
   picking.value = false
+}
+async function resetTimer(scope) {
+  const res = await settings('resetTimer', scope)
+  if (state.value?.form && res) state.value.status = res
+  resetDialog.value = false
+  ElMessage.success(scope === 'today' ? '已重置今日与本轮游戏计时' : '已重置本轮游戏计时')
 }
 function move(i, offset) {
   const rows = state.value.rows
@@ -260,7 +296,10 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
       <div class="stats">
         <div class="row"><el-icon><Clock /></el-icon>{{ status.playing ? '正在计时' : '今日游戏时长' }}</div>
         <strong>{{ minutes(status.today) }}</strong>
-        <span>本轮 {{ minutes(status.round) }}</span>
+        <div class="row" style="justify-content: space-between; gap: 6px;">
+          <span>本轮 {{ minutes(status.round) }}</span>
+          <el-button link type="primary" size="small" :disabled="busy" @click="resetDialog = true">重置</el-button>
+        </div>
       </div>
     </aside>
     <main>
@@ -326,16 +365,36 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
           <div v-show="tab === 1" class="page">
             <section class="box">
               <h3><el-icon><Monitor /></el-icon>目标游戏</h3>
-              <el-form-item label="游戏程序或快捷方式"
+              <p>已自动追踪所选游戏大厅启动的子游戏进程与同目录游戏（如 QQ 游戏大厅跳转子游戏）；若子游戏安装在独立目录或需同时监测多个游戏，可在下方添加。</p>
+              <el-form-item label="主游戏程序或快捷方式"
                 ><div class="row full">
                   <el-input v-model="f.game" clearable placeholder="选择 .exe 或 .lnk 文件" /><el-button
                     @click="run(() => importItem('game'))"
                     >浏览</el-button
-                  ><el-button :icon="Monitor" @click="run(chooseWindow)">从窗口选择</el-button>
+                  ><el-button :icon="Monitor" @click="run(() => chooseWindow('main'))">从窗口选择</el-button>
                 </div></el-form-item
               >
+              <el-form-item label="更多游戏或子游戏（可选）">
+                <div style="width: 100%; display: flex; flex-direction: column; gap: 8px;">
+                  <div class="row">
+                    <el-button size="small" :icon="Plus" @click="run(() => importItem('extraGame'))">浏览添加</el-button>
+                    <el-button size="small" :icon="Monitor" @click="run(() => chooseWindow('extra'))">从窗口添加</el-button>
+                  </div>
+                  <div v-if="f.extraGames?.length" style="display: flex; flex-direction: column; gap: 6px;">
+                    <div
+                      v-for="(item, idx) in f.extraGames"
+                      :key="item"
+                      class="row"
+                      style="justify-content: space-between; background: #f3f8f7; padding: 6px 10px; border-radius: 8px; font-size: 13px;"
+                    >
+                      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" :title="item">{{ item }}</span>
+                      <el-button link type="danger" :icon="Delete" @click="removeExtraGame(idx)">移除</el-button>
+                    </div>
+                  </div>
+                </div>
+              </el-form-item>
               <el-form-item label="窗口标题关键词"
-                ><el-input v-model="f.title" clearable placeholder="留空时匹配该程序的所有前台窗口"
+                ><el-input v-model="f.title" clearable placeholder="留空时匹配该程序及其子游戏的所有前台窗口"
               /></el-form-item>
             </section>
             <section class="box">
@@ -345,12 +404,15 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
                   ><el-input-number v-model="f.minutes" :min="1" :max="240" :precision="0"
                 /></el-form-item>
                 <el-form-item label="启用计时"
-                  ><el-switch v-model="f.enabled" :disabled="!f.game" /><span class="tip">{{
-                    f.game ? '仅累计前台时长' : '请先指定游戏'
+                  ><el-switch v-model="f.enabled" :disabled="!f.game && !f.extraGames?.length" /><span class="tip">{{
+                    f.game || f.extraGames?.length ? '仅累计前台时长' : '请先指定游戏'
                   }}</span></el-form-item
                 >
               </div>
-              <el-checkbox v-model="f.autorun">登录 Windows 后自动运行</el-checkbox>
+              <div class="row" style="justify-content: space-between; flex-wrap: wrap;">
+                <el-checkbox v-model="f.autorun">登录 Windows 后自动运行</el-checkbox>
+                <el-button plain type="warning" :disabled="busy" @click="resetDialog = true">重置游戏计时</el-button>
+              </div>
             </section>
           </div>
           <div v-show="tab === 2" class="page">
@@ -544,6 +606,21 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
           ></el-table-column
         >
       </el-table>
+    </el-dialog>
+    <el-dialog v-model="resetDialog" title="重置游戏计时" width="440px">
+      <p>当前统计：今日已用 <b>{{ minutes(status.today) }}</b>，本轮已用 <b>{{ minutes(status.round) }}</b>。</p>
+      <p style="margin-bottom: 12px;">请选择需要重置的范围（立即生效并同步到家长后台）：</p>
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <el-button type="primary" plain :loading="busy" @click="run(() => resetTimer('round'))" style="margin: 0;">
+          仅重置本轮计时（保留今日累计）
+        </el-button>
+        <el-button type="danger" plain :loading="busy" @click="run(() => resetTimer('today'))" style="margin: 0;">
+          重置今日与本轮计时（全部清零）
+        </el-button>
+      </div>
+      <template #footer>
+        <el-button @click="resetDialog = false">取消</el-button>
+      </template>
     </el-dialog>
     <el-dialog
       :model-value="!!update"

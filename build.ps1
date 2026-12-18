@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '学习端支持自行选择素材存放位置，保留已有配对、题库、视频章节和学习进度。'
+                notes = '支持自动追踪游戏大厅后台跳转的子游戏进程（如 QQ 游戏大厅等）与多游戏监测，新增家长后台与学习端一键重置游戏计时功能，并支持自定义素材目录。'
                 sha256 = $hash
                 size = $package.Length
             }

@@ -82,6 +82,7 @@ def record_daily_usage(
     lesson: str,
     client_date: str | None = None,
     now_china: datetime | None = None,
+    force_reset: bool = False,
 ) -> None:
     china = timezone(timedelta(hours=8))
     china_now = now_china or datetime.now(china)
@@ -113,9 +114,9 @@ def record_daily_usage(
         prev_seconds = int(existing["game_seconds"] or 0)
         prev_lessons = int(existing["lesson_count"] or 0)
         prev_last = existing["last_lesson"] or "None"
-        # 若孩子端在午夜刚过 10 分钟内完成跨天归零（时钟略慢于服务器），以孩子端归零后的真实新值为准，避免被昨日旧值锁死
+        # 若家长主动重置计时，或孩子端在午夜刚过 10 分钟内完成跨天归零，以孩子端最新真实值为准，避免被旧值锁死
         midnight_window = china_now.hour == 0 and china_now.minute < 10
-        if midnight_window and safe_today < prev_seconds:
+        if force_reset or (midnight_window and safe_today < prev_seconds):
             next_seconds = safe_today
         else:
             next_seconds = max(prev_seconds, safe_today)
@@ -740,7 +741,7 @@ def publish_device_policy(
 
 
 def send_device_command(db: Database, user_id: int, device_id: int, action: str) -> dict[str, Any]:
-    if action not in ("start", "release"):
+    if action not in ("start", "release", "reset_round", "reset_today"):
         raise ValueError("无效的操作指令。")
     with db.transaction() as cur:
         dev = cur.execute(
@@ -759,6 +760,23 @@ def send_device_command(db: Database, user_id: int, device_id: int, action: str)
             "UPDATE devices SET command_json = %s, command_seq = %s WHERE id = %s",
             (json.dumps(cmd), next_seq, device_id),
         )
+        if action in ("reset_round", "reset_today"):
+            cached_status = json.loads(dev["status_json"]) if dev.get("status_json") else {}
+            if cached_status:
+                cached_status["Round"] = 0
+                if action == "reset_today":
+                    cached_status["Today"] = 0
+                cur.execute(
+                    "UPDATE devices SET status_json = %s WHERE id = %s",
+                    (json.dumps(cached_status, ensure_ascii=False), device_id),
+                )
+            if action == "reset_today":
+                china = timezone(timedelta(hours=8))
+                today_str = datetime.now(china).strftime("%Y-%m-%d")
+                cur.execute(
+                    "UPDATE daily_usage SET game_seconds = 0, updated_at = %s WHERE device_id = %s AND stat_date = %s",
+                    (utcnow(), device_id, today_str),
+                )
         return cmd
 
 

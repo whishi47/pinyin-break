@@ -16,6 +16,8 @@ pub(super) struct Draft {
 #[serde(rename_all = "camelCase")]
 struct Form {
     game: String,
+    #[serde(default)]
+    extra_games: Vec<String>,
     title: String,
     minutes: u64,
     count: usize,
@@ -101,7 +103,7 @@ fn view(e: &mut Engine) -> Value {
     });
     json!({"status":e.status(),"version":env!("CARGO_PKG_VERSION"),"hasPin":!c.pin_hash.is_empty(),
         "storage":c.material_root(&e.dir),"subjects":SUBJECTS,"rows":rows,"bank":c.question_bank.rows.len(),
-        "form":{"game":c.game_path,"title":c.title_keyword,"minutes":c.limit_minutes,"count":c.practice_length,
+        "form":{"game":c.game_path,"extraGames":c.extra_games,"title":c.title_keyword,"minutes":c.limit_minutes,"count":c.practice_length,
         "enabled":c.enabled,"autorun":c.start_with_windows,"mode":c.lesson_mode,"subject":c.subject,
         "tasks":c.selected_tasks,"pin":"","confirm":""}})
 }
@@ -177,7 +179,34 @@ fn save(e: &mut Engine, f: Form) -> Result<()> {
             unsafe { native::resolve(&f.game)? }
         };
     }
-    c.enabled = f.enabled && !c.game_path.is_empty();
+    let mut extras = Vec::new();
+    for item in f.extra_games {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resolved = if e
+            .s
+            .settings
+            .extra_games
+            .iter()
+            .any(|old| old.eq_ignore_ascii_case(trimmed))
+        {
+            trimmed.to_string()
+        } else {
+            unsafe { native::resolve(trimmed)? }
+        };
+        if !resolved.eq_ignore_ascii_case(&c.game_path)
+            && !extras
+                .iter()
+                .any(|x: &String| x.eq_ignore_ascii_case(&resolved))
+        {
+            ensure!(extras.len() < 20, "最多添加 20 个额外游戏程序");
+            extras.push(resolved);
+        }
+    }
+    c.extra_games = extras;
+    c.enabled = f.enabled && !c.all_game_paths().is_empty();
     c.title_keyword = f.title.trim().into();
     c.start_with_windows = f.autorun;
     c.limit_minutes = f.minutes;
@@ -291,6 +320,16 @@ pub fn settings(window: WebviewWindow, action: String, data: Value) -> Response 
                 draft.bank = Lines::default();
                 draft.imported = false;
             }
+            "resetTimer" => {
+                match data.as_str() {
+                    Some("today") => e.s.reset_today(),
+                    Some("round") | None => e.s.reset_round(),
+                    _ => anyhow::bail!("无效的重置方式"),
+                }
+                e.persist()?;
+                e.remote.next = Instant::now();
+                return Ok(e.status());
+            }
             "windows" => {
                 let mut list: Vec<(String, String)> = vec![];
                 unsafe {
@@ -343,7 +382,7 @@ pub fn pick(window: WebviewWindow, kind: String) -> Response {
         let owner = w.hwnd()?.0;
         let items = unsafe {
             match kind {
-                "game" => {
+                "game" | "extraGame" => {
                     return native::browse(owner, "游戏程序或快捷方式\0*.exe;*.lnk\0")
                         .map(|p| native::resolve(&p))
                         .transpose()

@@ -105,6 +105,9 @@
             <el-button type="warning" plain :loading="sendingCmd === 'release'" @click="sendCommand('release')">
               <el-icon><Unlock /></el-icon>结束本轮学习
             </el-button>
+            <el-button type="info" plain :loading="sendingCmd === 'reset_round' || sendingCmd === 'reset_today'" @click="resetDialog = true">
+              <el-icon><RefreshLeft /></el-icon>重置计时
+            </el-button>
             <el-button
               :type="dash.sync_paused ? 'primary' : 'danger'"
               plain
@@ -282,6 +285,36 @@
       </el-row>
     </template>
 
+    <!-- Reset Game Timer Dialog -->
+    <el-dialog v-model="resetDialog" title="重置游戏计时" width="min(460px, 94vw)">
+      <div style="margin-bottom: 14px; font-size: 14px; color: #606266;">
+        当前记录：今日游戏用时 <strong>{{ fmtDuration(dash.status?.Today) }}</strong>，本轮已用 <strong>{{ fmtDuration(dash.status?.Round) }}</strong>。
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <el-button
+          type="primary"
+          plain
+          :loading="sendingCmd === 'reset_round'"
+          style="margin: 0; height: auto; padding: 12px 16px; white-space: normal; text-align: left;"
+          @click="sendResetCommand('reset_round')"
+        >
+          仅重置本轮计时（清零本轮已用时间，保留今日累计统计）
+        </el-button>
+        <el-button
+          type="danger"
+          plain
+          :loading="sendingCmd === 'reset_today'"
+          style="margin: 0; height: auto; padding: 12px 16px; white-space: normal; text-align: left;"
+          @click="sendResetCommand('reset_today')"
+        >
+          重置今日与本轮计时（同时清零今日游戏时长与本轮已用）
+        </el-button>
+      </div>
+      <template #footer>
+        <el-button @click="resetDialog = false">取消</el-button>
+      </template>
+    </el-dialog>
+
     <!-- Pair & Device Management Dialog -->
     <el-dialog v-model="pairDialog" title="连接与管理孩子电脑" width="min(520px, 94vw)">
       <el-form label-position="top">
@@ -334,6 +367,7 @@ const usageHistory = ref([])
 const presets = ref([])
 
 const pairDialog = ref(false)
+const resetDialog = ref(false)
 const pairDeviceName = ref('孩子的电脑')
 const issuingCode = ref(false)
 const pairCode = ref('')
@@ -644,6 +678,24 @@ async function sendCommand(action) {
       method: 'POST',
       body: { action },
     })
+    ElMessage.success(res.message)
+    await loadDashboard(false)
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    sendingCmd.value = ''
+  }
+}
+
+async function sendResetCommand(action) {
+  if (!dash.device_id) return
+  sendingCmd.value = action
+  try {
+    const res = await apiRequest(`/api/v1/devices/${dash.device_id}/command`, {
+      method: 'POST',
+      body: { action },
+    })
+    resetDialog.value = false
     ElMessage.success(res.message)
     await loadDashboard(false)
   } catch (err) {

@@ -759,3 +759,65 @@ def test_mail_signup_recovery_and_legacy_binding(tmp_path, monkeypatch):
     assert post(legacy, "auth/password", old_password="old-password", new_password="fresh-pass").status_code == 200
     assert legacy.get("/api/v1/me").get_json()["authenticated"]
     assert post(guest, "auth/reset", email=email, code=code, password="stale-pass").status_code == 400
+
+
+def test_remote_and_local_game_timer_reset(tmp_path: Path):
+    config = _make_config(tmp_path, storage_backend="local")
+    db, _, web_app, device_app, _, _, _ = build_apps(config)
+    admin = web_app.test_client()
+    dev_client = device_app.test_client()
+    csrf = _login(admin, "boss", "BossPassword123!")
+
+    pair = admin.post(
+        "/api/v1/devices/pair-code",
+        json={"device_name": "客厅电脑"},
+        headers={"X-CSRF-Token": csrf},
+    ).get_json()
+    token = dev_client.post("/pair", data=pair["code"]).get_data(as_text=True)
+    with db.connection() as cur:
+        dev_id = cur.execute("SELECT id FROM devices WHERE token = %s", (token,)).fetchone()["id"]
+
+    # Initial game play reported
+    assert dev_client.post(
+        "/sync",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"Today": 1200, "Round": 600, "Revision": 0, "Command": 0, "Lesson": "None", "Game": "LordGame.exe", "Timing": "playing", "TimerReset": 0},
+    ).status_code == 200
+    assert admin.get(f"/api/v1/devices/{dev_id}/usage?days=1").get_json()["items"][-1]["game_seconds"] == 1200
+
+    # 1. Parent sends reset_round -> cached Round becomes 0, Today preserved, command queued
+    r1 = admin.post(
+        f"/api/v1/devices/{dev_id}/command",
+        json={"action": "reset_round"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r1.status_code == 200 and r1.get_json()["command"]["Action"] == "reset_round"
+    dash1 = admin.get(f"/api/v1/dashboard?device={dev_id}").get_json()
+    assert dash1["status"]["Round"] == 0 and dash1["status"]["Today"] == 1200
+
+    # 2. Parent sends reset_today -> Today/Round & daily_usage immediately reset to 0
+    r2 = admin.post(
+        f"/api/v1/devices/{dev_id}/command",
+        json={"action": "reset_today"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r2.status_code == 200 and r2.get_json()["command"]["Action"] == "reset_today"
+    dash2 = admin.get(f"/api/v1/dashboard?device={dev_id}").get_json()
+    assert dash2["status"]["Today"] == 0 and dash2["status"]["Round"] == 0
+    assert admin.get(f"/api/v1/devices/{dev_id}/usage?days=1").get_json()["items"][-1]["game_seconds"] == 0
+
+    # 3. Child plays again then parent resets locally on child PC (TimerReset increments 0 -> 1)
+    assert dev_client.post(
+        "/sync",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"Today": 900, "Round": 300, "Revision": 0, "Command": 2, "Lesson": "None", "Game": "LordGame.exe", "Timing": "playing", "TimerReset": 0},
+    ).status_code == 200
+    assert admin.get(f"/api/v1/devices/{dev_id}/usage?days=1").get_json()["items"][-1]["game_seconds"] == 900
+
+    assert dev_client.post(
+        "/sync",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"Today": 15, "Round": 15, "Revision": 0, "Command": 2, "Lesson": "None", "Game": "LordGame.exe", "Timing": "playing", "TimerReset": 1},
+    ).status_code == 200
+    assert admin.get(f"/api/v1/devices/{dev_id}/usage?days=1").get_json()["items"][-1]["game_seconds"] == 15
+

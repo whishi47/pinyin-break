@@ -594,7 +594,13 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             cmd = send_device_command(db, g.user["id"], device_id, action)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
-        label = "立即开始学习" if action == "start" else "解除当前学习"
+        action_labels = {
+            "start": "立即开始学习",
+            "release": "结束本轮学习",
+            "reset_round": "重置本轮游戏计时",
+            "reset_today": "重置今日与本轮游戏计时",
+        }
+        label = action_labels.get(action, action)
         log_audit(db, g.user["id"], "send_command", f"发送远程指令：{label}", device_id=device_id)
         return jsonify(ok=True, message=f"「{label}」指令已下发，学习端两分钟内收到即执行。", command=cmd)
 

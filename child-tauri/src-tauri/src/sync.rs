@@ -113,7 +113,7 @@ impl Engine {
             }
         }
         if !code.is_empty() && self.remote.beat.is_none() && Instant::now() >= self.remote.next {
-            let payload = cloud::status(&self.s, self.playing);
+            let payload = cloud::status_with_game(&self.s, self.playing, self.active_game.as_deref());
             let (tx, rx) = channel();
             self.remote.beat = Some(rx);
             self.remote.next = Instant::now() + Duration::from_secs(5);
