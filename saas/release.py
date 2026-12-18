@@ -51,7 +51,7 @@ def get_release_manifest(config: Config) -> dict[str, Any]:
     sha256 = (os.environ.get("INSTALLER_SHA256") or file_meta.get("sha256") or "").strip().lower()
     if config.installer_path.is_file():
         size, computed = _file_sha256(config.installer_path)
-        if not sha256:
+        if not config.installer_url or not sha256:
             sha256 = computed
 
     return {

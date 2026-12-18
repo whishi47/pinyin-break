@@ -1,4 +1,4 @@
-param([switch]$Verify, [switch]$VerifyParent, [string]$OutputDirectory)
+﻿param([switch]$Verify, [switch]$VerifyParent, [string]$OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
 $framework = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319'
@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '学习端采用全新的熊猫阅读主题，优化家长设置、拼音练习、AI 阅读与视频界面，保留原有配对和学习进度。'
+                notes = '学习端 Tauri 2 熊猫阅读主题；修复跨午夜时钟偏移统计锁死、同步暂停保留已缓存素材列表、视频倍速兼容回退，保留原有配对和学习进度。'
                 sha256 = $hash
                 size = $package.Length
             }

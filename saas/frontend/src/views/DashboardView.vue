@@ -399,9 +399,9 @@ function barHeight(minutes) {
 }
 
 function hydratePlanFromPolicy(policy, assets) {
+  if (planDirty.value) return
   const videos = assets.filter((a) => a.kind === 'video')
   videoOrderList.value = videos
-  if (planDirty.value) return
   planForm.mode = policy?.Mode || 'Typing'
   planForm.minutes = policy?.Minutes || 30
   planForm.practice = policy?.PracticeLength || 24
@@ -436,6 +436,8 @@ async function loadDashboard(manual = false) {
     dash.recent_logs = data.recent_logs || []
     if (usageDays.value === 7 && data.usage_history) {
       usageHistory.value = data.usage_history
+    } else if (manual && data.device_id) {
+      loadUsage()
     }
     hydratePlanFromPolicy(dash.policy, dash.assets)
     if (manual) ElMessage.success('已刷新最新设备状态')

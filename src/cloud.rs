@@ -415,6 +415,8 @@ pub struct Update {
     pub uploaded: Vec<UploadAsset>,
     #[serde(skip)]
     pub transfer_error: String,
+    #[serde(skip)]
+    pub paused: bool,
     pub policy: Option<Policy>,
     pub command: Option<Command>,
 }
@@ -458,7 +460,9 @@ impl Session {
                 .iter()
                 .any(|done| done.file == p.file && done.name == p.name)
         });
-        self.library = update.library;
+        if !update.paused {
+            self.library = update.library;
+        }
         self.transfer_error = update.transfer_error;
         if let Some(policy) = update.policy.filter(|p| {
             !self.practice_required && !editing && p.revision > self.remote_revision
@@ -617,11 +621,18 @@ pub fn transfer(code: &str, dir: &Path, mut update: Update, pending: Vec<UploadA
     struct Catalog {
         #[serde(rename = "Assets")]
         assets: Vec<SharedAsset>,
+        #[serde(rename = "Paused", default)]
+        paused: bool,
     }
     fs::create_dir_all(dir)?;
     let mut bytes = Vec::new();
     request(code, "/library", &[], &mut bytes, 1024 * 1024)?;
     let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
+    if catalog.paused {
+        update.paused = true;
+        update.transfer_error = "家长已暂停素材同步".into();
+        return Ok(update);
+    }
     let mut uploaded = vec![];
     let mut transfer_error = String::new();
     for item in &mut pending {
@@ -891,6 +902,26 @@ mod tests {
         s.apply_update(serde_json::from_value(policy)?, false);
         assert_eq!(s.remote_revision, 2);
         assert_eq!(s.settings.subject, "Math");
+
+        // Pausing sync must preserve previously cached shared library items
+        s.library.push(SharedAsset {
+            id: "a".repeat(64),
+            name: "demo.mp4".into(),
+            kind: "video".into(),
+            size: 1024,
+            file: "cached.mp4".into(),
+        });
+        let paused_update = Update {
+            library: vec![],
+            uploaded: vec![],
+            transfer_error: "家长已暂停素材同步".into(),
+            paused: true,
+            policy: None,
+            command: None,
+        };
+        s.apply_update(paused_update, false);
+        assert_eq!(s.library.len(), 1);
+        assert_eq!(s.transfer_error, "家长已暂停素材同步");
         Ok(())
     }
 

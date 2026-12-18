@@ -86,7 +86,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
     @device.get("/library")
     def library():
         if g.device.get("sync_paused"):
-            return jsonify(Assets=[])
+            return jsonify(Assets=[], Paused=True)
         user_id = g.device["user_id"]
         with db.connection() as cur:
             rows = cur.execute(
@@ -177,6 +177,9 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         if row is None:
             abort(404)
 
+        if g.device.get("sync_paused") or is_device_sync_paused(g.device["id"]):
+            abort(503)
+
         mime = "video/mp4" if row["kind"] == "video" else "text/csv; charset=utf-8"
         backend = storage.backend_for(row["storage_backend"])
         if row["storage_backend"] == "oss":
@@ -184,9 +187,6 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
             if not signed_url:
                 abort(404)
             return redirect(signed_url, code=302)
-
-        if g.device.get("sync_paused") or is_device_sync_paused(g.device["id"]):
-            abort(503)
 
         local_path = backend.get_local_path(row["storage_key"])
         if local_path is None or not local_path.is_file():

@@ -41,7 +41,7 @@
       </el-menu>
       <div style="padding: 14px; border-top: 1px solid #f0f2f5;">
         <el-button type="primary" plain style="width: 100%;" @click="downloadInstaller">
-          <el-icon><Download /></el-icon>下载学习端
+          <el-icon><Download /></el-icon>下载学习端{{ authState.releaseVersion ? ' v' + authState.releaseVersion : '' }}
         </el-button>
       </div>
     </el-aside>
@@ -65,7 +65,7 @@
       </el-menu>
       <div style="padding: 14px;">
         <el-button type="primary" plain style="width: 100%;" @click="downloadInstaller">
-          <el-icon><Download /></el-icon>下载学习端
+          <el-icon><Download /></el-icon>下载学习端{{ authState.releaseVersion ? ' v' + authState.releaseVersion : '' }}
         </el-button>
       </div>
     </el-drawer>

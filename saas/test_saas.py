@@ -333,6 +333,21 @@ def test_oss_cdn_storage_mode_and_302_download(tmp_path: Path):
     loc = dl.headers["Location"]
     assert loc.startswith(f"https://cdn.example.com/blobs/{sha}?auth_key=")
 
+    # Pausing sync must also block OSS/CDN 302 redirects
+    with db.connection() as cur:
+        dev_id = cur.execute("SELECT id FROM devices WHERE token = %s", (token,)).fetchone()["id"]
+    assert admin_client.post(
+        f"/api/v1/devices/{dev_id}/sync-pause",
+        json={"paused": True},
+        headers={"X-CSRF-Token": csrf},
+    ).get_json()["sync_paused"] is True
+    assert dev_client.get(f"/files/{sha}", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+    assert admin_client.post(
+        f"/api/v1/devices/{dev_id}/sync-pause",
+        json={"paused": False},
+        headers={"X-CSRF-Token": csrf},
+    ).get_json()["sync_paused"] is False
+
     # Deleting removes object from OSS bucket
     asset_id = up.get_json()["asset"]["id"]
     admin_client.post(f"/assets/{asset_id}/delete", data={"csrf": csrf}, follow_redirects=True)
@@ -570,7 +585,8 @@ def test_zip_upload_sync_pause_logs_usage_presets_passwords_and_store(tmp_path: 
         headers={"X-CSRF-Token": p_csrf},
     ).get_json()
     assert p_pause["ok"] is True and p_pause["sync_paused"] is True
-    assert dev_client.get("/library", headers={"Authorization": f"Bearer {token}"}).get_json()["Assets"] == []
+    lib_paused = dev_client.get("/library", headers={"Authorization": f"Bearer {token}"}).get_json()
+    assert lib_paused["Assets"] == [] and lib_paused["Paused"] is True
     assert dev_client.get(f"/files/{first_sha}", headers={"Authorization": f"Bearer {token}"}).status_code == 503
 
     # Resume sync
@@ -629,6 +645,7 @@ def test_zip_upload_sync_pause_logs_usage_presets_passwords_and_store(tmp_path: 
     me = fresh_client.get("/api/v1/me").get_json()
     assert me["store"]["announcement"] == "国庆特惠：进阶版立减 10 元"
     assert me["store"]["price_pro"] == "¥39 / 年"
+    assert me["release_version"]
 
 
 def test_midnight_rollover_daily_usage_with_clock_skew(tmp_path: Path):

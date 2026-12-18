@@ -232,11 +232,13 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
 
     def _serialize_user_me() -> dict[str, Any]:
         store = get_store_settings(db)
+        release_version = get_release_manifest(config).get("Version", "")
         if g.user is None:
             return {
                 "authenticated": False,
                 "csrf": g.csrf_token,
                 "storage_mode": storage.active_name,
+                "release_version": release_version,
                 "store": store,
             }
         with db.connection() as cur:
@@ -247,6 +249,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             "authenticated": True,
             "csrf": g.csrf_token,
             "storage_mode": storage.active_name,
+            "release_version": release_version,
             "store": store,
             "user": {
                 "id": g.user["id"],

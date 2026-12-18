@@ -5,6 +5,7 @@ export const authState = reactive({
   authenticated: false,
   csrf: '',
   storageMode: 'local',
+  releaseVersion: '',
   user: null,
   store: {
     announcement: '',
@@ -31,6 +32,7 @@ function applyMe(data) {
   authState.authenticated = !!data.authenticated
   authState.csrf = data.csrf || authState.csrf
   authState.storageMode = data.storage_mode || 'local'
+  if (data.release_version) authState.releaseVersion = data.release_version
   authState.user = data.user || null
   if (data.store) authState.store = { ...authState.store, ...data.store }
   if (data.meta) authState.meta = data.meta

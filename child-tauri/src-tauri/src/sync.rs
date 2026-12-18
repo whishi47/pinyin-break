@@ -54,7 +54,7 @@ impl Engine {
             self.remote.assets = None;
             if key == code {
                 if let Ok(update) = result {
-                    let changed = self.s.library != update.library;
+                    let changed = !update.paused && self.s.library != update.library;
                     self.dirty |= changed
                         || update.policy.is_some()
                         || !update.uploaded.is_empty()
@@ -78,6 +78,7 @@ impl Engine {
                     self.s.apply_command(update.command.take());
                     if self.s.last_remote_command != last {
                         let _ = self.persist();
+                        self.remote.next = Instant::now();
                     }
                     if self.remote.assets.is_none() {
                         update.policy = update.policy.filter(|p| {

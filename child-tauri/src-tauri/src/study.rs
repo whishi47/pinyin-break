@@ -134,7 +134,10 @@ impl Display {
             _ => 100,
         };
         if v.duration > 0 && rate != v.rate_percent {
-            v.set_rate(rate)?;
+            if v.set_rate(rate).is_err() {
+                s.video_rate_percent = v.rate_percent;
+                e.dirty = true;
+            }
         }
         ShowWindow(
             self.surface,
