@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import csv
-from datetime import timedelta
+import secrets
+from datetime import datetime, timedelta
 from functools import wraps
 import json
 from pathlib import Path
@@ -22,6 +23,7 @@ from flask import (
     url_for,
 )
 
+from . import mailer
 from .auth import (
     admin_reset_password,
     authenticate_user,
@@ -31,7 +33,7 @@ from .auth import (
     validate_csrf,
 )
 from .config import Config, REPO_ROOT
-from .db import Database, utcnow
+from .db import Database, parse_dt, utcnow
 from .plans import (
     KEY_PRESETS,
     KEY_TYPE_LABELS,
@@ -78,6 +80,23 @@ def _format_dt(val: Any) -> str:
     return str(val)[:16]
 
 
+# 素材和操作记录按北京时间自然日筛选，数据库存 UTC，结束日期包含当天。
+_CHINA_OFFSET = timedelta(hours=8)
+
+
+def _filter_dates(where, params):
+    start = request.args.get("start")
+    end = request.args.get("end")
+    if start and end and start > end:
+        raise ValueError("日期范围无效")
+    if start:
+        where.append("created_at >= %s")
+        params.append(datetime.strptime(start, "%Y-%m-%d") - _CHINA_OFFSET)
+    if end:
+        where.append("created_at < %s")
+        params.append(datetime.strptime(end, "%Y-%m-%d") + timedelta(days=1) - _CHINA_OFFSET)
+
+
 def _clamp_pagination() -> tuple[int, int]:
     page = max(1, request.args.get("page", type=int) or 1)
     page_size = min(100, max(1, request.args.get("page_size", type=int) or 10))
@@ -110,6 +129,11 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
     def _serve_spa():
         return send_from_directory(dist_dir, "index.html")
 
+    def _sign_in(user):
+        session.permanent = True
+        session["user_id"] = user["id"]
+        session["password_stamp"] = mailer.digest(db, "session", user["password_hash"])
+
     @app.before_request
     def load_session_and_csrf():
         g.user = None
@@ -118,7 +142,9 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         if user_id:
             with db.connection() as cur:
                 user = cur.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
-            if user and not user.get("disabled"):
+            if user and not user.get("disabled") and secrets.compare_digest(
+                session.get("password_stamp", ""), mailer.digest(db, "session", user["password_hash"])
+            ):
                 g.user = user
                 g.entitlement = effective_entitlement(user)
             else:
@@ -236,17 +262,20 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         if g.user is None:
             return {
                 "authenticated": False,
+                "mail_enabled": mailer.enabled(db),
                 "csrf": g.csrf_token,
                 "storage_mode": storage.active_name,
                 "release_version": release_version,
                 "store": store,
             }
         with db.connection() as cur:
+            address = cur.execute("SELECT email FROM account_emails WHERE user_id=%s", (g.user["id"],)).fetchone()
             used_bytes = get_user_used_bytes(cur, g.user["id"])
         ent = g.entitlement
         quota = ent.quota_bytes
         return {
             "authenticated": True,
+            "mail_enabled": mailer.enabled(db),
             "csrf": g.csrf_token,
             "storage_mode": storage.active_name,
             "release_version": release_version,
@@ -254,6 +283,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             "user": {
                 "id": g.user["id"],
                 "username": g.user["username"],
+                "email": address["email"] if address else "",
                 "role": g.user["role"],
                 "used_bytes": used_bytes,
                 "used_text": format_bytes(used_bytes),
@@ -282,6 +312,54 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         manifest = get_release_manifest(config)
         return jsonify(ok=True, release=manifest)
 
+    @app.route("/api/v1/admin/mail", methods=["GET", "POST"])
+    @admin_required
+    def api_mail_settings():
+        if request.method == "POST":
+            try:
+                mailer.configure(db, request.get_json(silent=True) or {})
+            except ValueError as error:
+                return jsonify(ok=False, error=str(error)), 400
+            log_audit(db, g.user["id"], "mail_settings", "更新发件邮箱配置")
+        return jsonify(ok=True, settings=mailer.public_settings(db))
+
+    @app.post("/api/v1/admin/mail/test")
+    @admin_required
+    def api_mail_test():
+        try:
+            mailer.test_delivery(db)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message="测试邮件已发送至发件邮箱。")
+
+    @app.post("/api/v1/auth/email-code")
+    def api_mail_code():
+        try:
+            mailer.issue(db, request.get_json(silent=True) or {}, g.user["id"] if g.user else 0, request.remote_addr)
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        return jsonify(ok=True, message="如邮箱符合条件，将收到验证码，10 分钟内有效。")
+
+    @app.post("/api/v1/auth/bind")
+    @login_required
+    def api_mail_bind():
+        try:
+            mailer.consume(db, request.get_json(silent=True) or {}, "bind", g.user["id"])
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        log_audit(db, g.user["id"], "bind_email", "绑定了验证邮箱")
+        return jsonify(ok=True, message="邮箱已绑定。", **_serialize_user_me())
+
+    @app.post("/api/v1/auth/reset")
+    def api_mail_reset():
+        try:
+            mailer.consume(db, request.get_json(silent=True) or {}, "reset")
+        except ValueError as error:
+            return jsonify(ok=False, error=str(error)), 400
+        session.clear()
+        return jsonify(ok=True, message="密码已重置，请重新登录。", csrf=ensure_csrf_token(), authenticated=False,
+                       mail_enabled=mailer.enabled(db))
+
     @app.post("/api/v1/auth/login")
     def api_v1_login():
         data = request.get_json(silent=True) or request.form
@@ -289,8 +367,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             user = authenticate_user(db, data.get("username", ""), data.get("password", ""))
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
-        session.permanent = True
-        session["user_id"] = user["id"]
+        _sign_in(user)
         g.user = user
         g.entitlement = effective_entitlement(user)
         return jsonify(ok=True, **_serialize_user_me())
@@ -305,11 +382,14 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         if password != confirm:
             return jsonify(ok=False, error="两次输入的密码不一致。"), 400
         try:
-            user = register_user(db, username, password)
+            if data.get("email"):
+                email = mailer.consume(db, data, "register")
+                user = register_user(db, "family_" + secrets.token_hex(6), password, verified_email=email)
+            else:
+                user = register_user(db, username, password)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
-        session.permanent = True
-        session["user_id"] = user["id"]
+        _sign_in(user)
         g.user = user
         message = "注册成功！请输入卡密激活你的家庭控制台。"
         if license_code:
@@ -338,7 +418,8 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         if new_pw != confirm:
             return jsonify(ok=False, error="两次输入的新密码不一致。"), 400
         try:
-            change_user_password(db, g.user["id"], old_pw, new_pw)
+            updated = change_user_password(db, g.user["id"], old_pw, new_pw)
+            session["password_stamp"] = mailer.digest(db, "session", updated)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
         log_audit(db, g.user["id"], "change_password", "修改了账号登录密码")
@@ -620,9 +701,17 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         action = request.args.get("action", "all")
         where = ["user_id = %s"]
         params: list[Any] = [g.user["id"]]
+        keyword = request.args.get("keyword", "").strip()
+        if keyword:
+            where.append("summary LIKE %s")
+            params.append(f"%{keyword}%")
         if action and action != "all":
             where.append("action = %s")
             params.append(action)
+        try:
+            _filter_dates(where, params)
+        except (ValueError, OverflowError):
+            return jsonify(ok=False, error="请选择有效的起止日期。"), 400
         where_sql = " AND ".join(where)
         offset = (page - 1) * page_size
         with db.connection() as cur:
@@ -637,7 +726,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
                 "device_id": r["device_id"],
                 "action": r["action"],
                 "summary": r["summary"],
-                "created_at": _format_dt(r["created_at"]),
+                "created_at": _format_dt(parse_dt(r["created_at"]) + _CHINA_OFFSET),
             }
             for r in rows
         ]
@@ -657,6 +746,10 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         if keyword:
             where.append("name LIKE %s")
             params.append(f"%{keyword}%")
+        try:
+            _filter_dates(where, params)
+        except (ValueError, OverflowError):
+            return jsonify(ok=False, error="请选择有效的起止日期。"), 400
         where_sql = " AND ".join(where)
         offset = (page - 1) * page_size
         with db.connection() as cur:
@@ -676,7 +769,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
                 "kind": r["kind"],
                 "size_bytes": r["size_bytes"],
                 "size_text": format_bytes(r["size_bytes"]),
-                "created_at": _format_dt(r["created_at"]),
+                "created_at": _format_dt(parse_dt(r["created_at"]) + _CHINA_OFFSET),
             }
             for r in rows
         ]
@@ -1065,8 +1158,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         except ValueError as error:
             flash(str(error), "error")
             return render_template("auth.html", mode="login"), 400
-        session.permanent = True
-        session["user_id"] = user["id"]
+        _sign_in(user)
         if user.get("role") == "admin" and request.form.get("next") == "admin":
             return redirect(url_for("admin_index"))
         return redirect(url_for("dashboard"))
@@ -1094,8 +1186,7 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
             flash(str(error), "error")
             return render_template("auth.html", mode="register"), 400
 
-        session.permanent = True
-        session["user_id"] = user["id"]
+        _sign_in(user)
         if license_code:
             try:
                 msg, _ = redeem_license_key(db, user["id"], license_code)
@@ -1112,7 +1203,12 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
         flash("已退出登录。", "success")
         return redirect(url_for("login"))
 
+    @app.get("/forgot")
+    def forgot():
+        return _serve_spa() if _has_spa() else redirect(url_for("login"))
+
     @app.get("/")
+    @app.get("/dashboard")
     def dashboard():
         if _has_spa():
             return _serve_spa()

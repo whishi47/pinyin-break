@@ -163,3 +163,96 @@ html, body, #app {
     justify-content: center;
   }
 }
+
+:root {
+  --el-color-primary:#395ee0;
+  --el-color-primary-light-3:#617ee9;
+  --el-color-primary-light-5:#93a7f4;
+  --el-color-primary-light-7:#c2cefb;
+  --el-color-primary-light-9:#edf2ff;
+  --el-border-radius-base:9px;
+  --el-text-color-primary:#192948;
+}
+.app-shell { background:#f1f5fc; color:#1f3254 }
+.app-shell .el-container, .app-shell .el-main, .card-header > * { min-width:0 }
+.app-shell .el-card { border-radius:18px; border:1px solid #e4ebf6; box-shadow:0 4px 15px #28457806 }
+.card-title .el-icon { color:var(--el-color-primary) }
+.app-aside .el-menu { padding:12px }
+.app-aside .el-menu-item, .app-aside .el-sub-menu__title { border-radius:10px; height:48px; margin:4px 0 }
+.app-aside .el-menu-item.is-active { background:#edf3ff; font-weight:600 }
+.brand-logo { background:#087968 }
+.device-status .el-card__header { background:linear-gradient(118deg,#eef3ff,#e5f6ff); border-bottom:0 }
+.device-metrics .el-col { display:flex; flex-direction:column; align-items:flex-start; padding-block:10px }
+.device-status .el-statistic { padding:0 10px; overflow-wrap:anywhere; max-width:100% }
+.device-metrics .el-col > div:not(.el-statistic) { padding-inline:10px }
+.device-metrics .el-col:nth-child(-n+2) { background:linear-gradient(120deg,#3655d4,#4277ee); padding-block:16px }
+.device-metrics .el-col:first-child { border-radius:14px 0 0 14px }
+.device-metrics .el-col:nth-child(2) { border-radius:0 14px 14px 0; background:linear-gradient(120deg,#4277ee,#2185d4) }
+.device-metrics .el-col:nth-child(-n+2) :is(.el-statistic__head,.el-statistic__content,.el-text) { color:white }
+.device-metrics .el-col:nth-child(-n+2) .el-statistic__content { font-size:clamp(18px,2vw,25px); font-variant-numeric:tabular-nums }
+.device-status .el-button .el-icon, .card-header .el-button .el-icon { margin-right:4px }
+.device-status .el-statistic__content { font-weight:680; font-size:clamp(16px,1.4vw,22px); line-height:1.45 }
+.device-status .el-row { row-gap:12px }
+.device-status .el-statistic__head { font-size:13px; margin-bottom:8px; color:#546688 }
+.date-filter { display:flex; gap:8px; max-width:100% }
+.date-filter .el-date-editor { width:148px; min-width:0 }
+.mobile-nav, .mobile-title, .mobile-items { display:none }
+@media (max-width:900px) {
+  .mobile-nav { display:flex; position:fixed; z-index:100; bottom:0; left:0; right:0; background:white; border-top:1px solid #e4ebf6; padding:6px 4px calc(6px + env(safe-area-inset-bottom)) }
+  .mobile-nav a { flex:1; display:grid; place-items:center; gap:4px; padding:5px; font-size:12px; color:#586b85; text-decoration:none }
+  .mobile-nav .el-icon { font-size:22px }
+  .mobile-nav .router-link-active { color:#345be2; font-weight:700 }
+  .app-main { padding-bottom:calc(88px + env(safe-area-inset-bottom)) }
+  .app-header { min-height:60px; gap:6px }
+  .header-left, .header-right { gap:7px }
+  .header-right .el-text, .header-left .el-tag { display:none }
+  .mobile-title { display:block; white-space:nowrap }
+  .app-shell .el-button + .el-button { margin-left:0 }
+  .app-shell form > .el-button + .el-button { margin-left:6px }
+  .app-shell .el-button:not(.is-link) { min-height:38px; padding-inline:12px }
+  .app-shell .el-button.is-circle { padding:0; min-width:38px }
+  .app-shell .el-button--small { font-size:14px }
+  .app-shell .el-card { --el-card-padding:15px }
+  .page-section { gap:12px }
+  .plan-summary { order:1 }
+  .card-header > div { max-width:100%; overflow-wrap:anywhere }
+  .el-dialog { max-width:93vw; margin-top:6vh; overflow-wrap:anywhere }
+  .el-dialog__body { max-height:70dvh; overflow:auto }
+  .quick-actions { width:100% }
+  .device-status .quick-actions .el-button { flex:1; min-height:44px; font-size:14px; padding-inline:6px }
+  .device-status .quick-actions .el-button:last-child { flex-basis:100% }
+  .filter-bar .el-radio-group { width:100% }
+  .filter-bar .el-input { flex:1; min-width:105px }
+  .app-shell .el-radio-group:has(.el-radio-button) { width:100% }
+  .app-shell .el-radio-button { flex:1 1 auto }
+  .app-shell .el-radio-button__inner { width:100% }
+  .date-filter { width:100%; order:-1 }
+  .date-filter .el-date-editor { flex:1; min-width:0 }
+  .filter-bar .el-select { flex-basis:100% }
+  .filter-bar > *, .el-form-item__content > *, .app-shell .el-input, .app-shell .el-select { max-width:100% }
+  .el-radio-button__inner { padding:11px 9px; font-size:13px }
+  .el-pagination { flex-wrap:wrap; justify-content:center; row-gap:10px }
+  .mobile-items + .desktop-list + .pagination-bar .el-pagination {
+    display:grid;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    justify-items:center;
+    width:100%;
+    max-width:400px;
+  }
+  .pagination-bar .el-pagination__total { margin:0; font-size:12px }
+  .pagination-bar .el-pagination__sizes .el-select { width:104px }
+  .pagination-bar .el-pagination__jump { grid-area:1 / 3; margin:0; font-size:12px }
+  .pagination-bar .el-pagination__editor.el-input { width:46px }
+  .pagination-bar .el-pagination.is-background .el-pager li { margin:0 1px; min-width:26px }
+  .mobile-items { display:block }
+  .desktop-list, .storage-backend { display:none }
+  .mobile-items article { padding:16px 0; border-top:1px solid #e5ebf5 }
+  .mobile-items article small { color:#617292; margin-right:12px }
+  .mobile-items article p { overflow-wrap:anywhere; line-height:1.65; margin:9px 0 0; font-size:15px }
+  .app-shell .el-input__wrapper, .app-shell .el-select__wrapper { min-height:40px }
+}
+@media (max-width:390px) {
+  .mobile-title { font-size:14px }
+  .app-shell .el-card { --el-card-padding:12px }
+  .app-shell .el-radio-button__inner { padding:11px 6px; font-size:12px }
+}

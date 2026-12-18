@@ -382,6 +382,14 @@ class Database:
         with self.transaction() as cur:
             for stmt in statements:
                 cur.execute(stmt)
+            # 仅验证成功的地址参与登录，旧用户记录和设备协议保持原样。
+            cur.execute("""CREATE TABLE IF NOT EXISTS account_emails (
+                user_id BIGINT PRIMARY KEY, email VARCHAR(254) NOT NULL UNIQUE)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS mail_codes (
+                code_id CHAR(64) PRIMARY KEY, digest CHAR(64) NOT NULL,
+                sent BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS smtp_settings (
+                id INTEGER PRIMARY KEY, payload TEXT NOT NULL)""")
             # Safe idempotent migration for existing databases created before v2.5
             if self.dialect == "sqlite":
                 cols = {r["name"] for r in cur.execute("PRAGMA table_info(devices)").fetchall()}

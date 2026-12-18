@@ -5,7 +5,7 @@
         <el-tab-pane label="数据概览与批量制卡" name="overview" />
         <el-tab-pane label="卡密管理" name="keys" />
         <el-tab-pane label="用户与配额管理" name="users" />
-        <el-tab-pane label="商业配置与公告" name="settings" />
+        <el-tab-pane label="站点与邮箱设置" name="settings" />
       </el-tabs>
 
       <!-- TAB 1: Overview + Generate Keys -->
@@ -177,6 +177,8 @@
 
       <!-- TAB 4: Commercial Storefront & Announcement Settings -->
       <template v-if="activeTab === 'settings'">
+        <MailSettings />
+        <h3>商业配置与公告</h3>
         <el-form :model="storeForm" label-position="top" v-loading="settingsLoading" style="max-width: 760px;">
           <el-form-item label="顶部全局公告（留空则不显示，所有家长登录后可见）">
             <el-input v-model="storeForm.announcement" placeholder="例如：新版学习端 已发布，支持一键检查更新！" clearable />
@@ -242,6 +244,7 @@
 </template>
 
 <script setup>
+import MailSettings from '../components/MailSettings.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'

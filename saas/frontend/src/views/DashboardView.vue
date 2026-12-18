@@ -1,7 +1,7 @@
 <template>
   <div class="page-section" v-loading="loading && !dash.loaded">
     <!-- Plan & Storage Banner -->
-    <el-card shadow="never">
+    <el-card :class="{ 'plan-summary': ent.active }" shadow="never">
       <div class="card-header">
         <div style="flex: 1; min-width: 260px;">
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;">
@@ -35,13 +35,13 @@
         <div class="card-title"><el-icon><Ticket /></el-icon>请先激活家庭控制台</div>
       </template>
       <el-alert type="info" :closable="false" style="margin-bottom: 14px;"
-        title="购买基础买断卡、进阶年卡、Plus 年卡或扩容卡均一步激活账号。点击右上角「查看套餐价格」可了解全部方案并兑换卡密。" />
+        title="购买基础买断卡、进阶年卡、Plus 年卡或扩容卡均一步激活账号。点击「查看套餐价格」可了解全部方案并兑换卡密。" />
       <el-button type="primary" @click="$router.push('/billing')">前往套餐与兑换页 →</el-button>
     </el-card>
 
     <template v-else>
       <!-- Device Status & Controls -->
-      <el-card shadow="never">
+      <el-card class="device-status" shadow="never">
         <template #header>
           <div class="card-header">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
@@ -49,7 +49,7 @@
                 <el-option v-for="d in dash.devices" :key="d.id" :label="d.name" :value="d.id" />
               </el-select>
               <span v-else class="card-title">
-                <el-icon><Monitor /></el-icon>{{ dash.device_name || '尚未绑定孩子电脑' }}
+                <el-icon><Monitor /></el-icon>{{ dash.device_name || '连接学习端' }}
               </span>
               <el-tag v-if="dash.sync_paused" type="warning" effect="dark">素材同步已暂停</el-tag>
               <el-tag v-else-if="dash.transferring" type="primary" effect="dark">在线 · 正在同步视频素材</el-tag>
@@ -61,13 +61,13 @@
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <el-button size="small" @click="loadDashboard(true)"><el-icon><Refresh /></el-icon>刷新状态</el-button>
               <el-button size="small" type="primary" @click="openPairDialog">
-                <el-icon><Link /></el-icon>{{ dash.device_id ? '配对 / 管理设备' : '连接孩子电脑' }}
+                <el-icon><Link /></el-icon>{{ dash.device_id ? '配对 / 管理设备' : '配对学习端' }}
               </el-button>
             </div>
           </div>
         </template>
 
-        <el-row :gutter="12" style="margin-bottom: 16px;">
+        <el-row class="device-metrics" :gutter="12" style="margin-bottom: 16px;">
           <el-col :xs="12" :sm="6">
             <el-statistic title="今日游戏用时" :value="fmtDuration(dash.status?.Today)" />
           </el-col>
@@ -79,7 +79,7 @@
             <el-statistic title="当前任务" :value="dash.online ? (lessonMap[dash.status?.Lesson] || '暂无任务') : '—'" />
           </el-col>
           <el-col :xs="12" :sm="6">
-            <el-statistic title="监测游戏程序" :value="dash.status?.Game || '等待连接'" />
+            <el-statistic title="当前游戏" :value="dash.status?.Game || '等待连接'" />
             <div v-if="dash.online && dash.status?.Timing" style="margin-top: 4px;">
               <el-tag v-if="dash.status.Timing === 'playing'" type="success" size="small">正在计时中</el-tag>
               <el-tooltip
@@ -95,15 +95,15 @@
         </el-row>
 
         <el-alert v-if="dash.transferring && !dash.sync_paused" type="info" show-icon :closable="false" style="margin-bottom: 14px;"
-          title="孩子电脑正在后台拉取视频素材到本地磁盘缓存；如果此时需要立刻释放带宽或优先响应远程指令，可点击下方「中断 / 暂停同步素材」。" />
+          title="孩子电脑正在后台拉取视频素材到本地磁盘缓存；如果此时需要立刻释放带宽或优先响应远程指令，可点击下方「暂停素材同步」。" />
 
         <div v-if="dash.device_id" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid #f0f2f5;">
-          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+          <div class="quick-actions" style="display: flex; gap: 10px; flex-wrap: wrap;">
             <el-button type="success" :loading="sendingCmd === 'start'" @click="sendCommand('start')">
               <el-icon><VideoPlay /></el-icon>立即开始学习
             </el-button>
             <el-button type="warning" plain :loading="sendingCmd === 'release'" @click="sendCommand('release')">
-              <el-icon><Unlock /></el-icon>解除当前学习
+              <el-icon><Unlock /></el-icon>结束本轮学习
             </el-button>
             <el-button
               :type="dash.sync_paused ? 'primary' : 'danger'"
@@ -112,7 +112,7 @@
               @click="toggleSyncPause"
             >
               <el-icon><VideoPause v-if="!dash.sync_paused" /><RefreshRight v-else /></el-icon>
-              {{ dash.sync_paused ? '恢复视频素材同步' : '中断 / 暂停同步素材' }}
+              {{ dash.sync_paused ? '恢复素材同步' : '暂停素材同步' }}
             </el-button>
           </div>
           <el-text type="info" size="small">{{ dash.receipt }}</el-text>
@@ -150,7 +150,7 @@
           </el-tag>
         </div>
 
-        <el-empty v-if="!dash.device_id" description="请先点击上方「连接孩子电脑」完成配对，再发布学习计划" />
+        <el-empty v-if="!dash.device_id" description="请先点击上方「配对学习端」完成配对，再发布学习计划" />
 
         <el-form v-else :model="planForm" label-position="top">
           <el-form-item label="游戏时间到后执行">
@@ -632,7 +632,7 @@ async function sendCommand(action) {
   if (!dash.device_id) return
   const tip = action === 'start'
     ? '学习端收到指令后会立即进入全屏学习，确认发送吗？'
-    : '确认解除当前学习并重新开始本轮游戏计时吗？'
+    : '确认结束本轮学习并重新开始本轮游戏计时吗？'
   try {
     await ElMessageBox.confirm(tip, '发送远程指令', { type: 'warning', confirmButtonText: '确认发送', cancelButtonText: '取消' })
   } catch {
@@ -718,16 +718,22 @@ async function onDeleteDevice() {
   }
 }
 
+let closed = false
 onMounted(async () => {
   await refreshMe()
+  // 切换页面后不再启动后台轮询。
+  if (closed || !authState.authenticated) return
   await loadDashboard(false)
+  if (closed) return
   await loadPresets()
+  if (closed) return
   pollTimer = setInterval(() => {
     if (!document.hidden && ent.value.active) loadDashboard(false)
   }, 5000)
 })
 
 onBeforeUnmount(() => {
+  closed = true
   clearInterval(pollTimer)
   clearInterval(pairCountdownTimer)
 })

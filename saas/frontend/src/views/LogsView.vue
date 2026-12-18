@@ -9,7 +9,7 @@
       </template>
 
       <div class="filter-bar">
-        <el-select v-model="actionFilter" style="width: 190px;" @change="onFilterChange">
+        <el-select v-model="actionFilter" clearable style="width: 190px;" @change="onFilterChange">
           <el-option label="全部操作类型" value="all" />
           <el-option label="发布学习计划" value="publish_policy" />
           <el-option label="发送远程指令" value="send_command" />
@@ -23,10 +23,27 @@
           <el-option label="设备改名/解绑" value="device_unbind" />
           <el-option label="保存预设" value="preset_save" />
           <el-option label="修改密码" value="change_password" />
+          <el-option label="绑定邮箱" value="bind_email" />
+          <el-option label="发件配置" value="mail_settings" />
         </el-select>
+        <el-input v-model="keyword" clearable placeholder="搜索操作详情" style="width:220px" @keyup.enter="onFilterChange" @clear="onFilterChange" />
+        <div class="date-filter">
+          <el-date-picker v-model="dates.start" value-format="YYYY-MM-DD" placeholder="开始日期" @change="onFilterChange" />
+          <el-date-picker v-model="dates.end" value-format="YYYY-MM-DD" placeholder="结束日期" @change="onFilterChange" />
+        </div>
+        <el-button type="primary" plain @click="onFilterChange">查询</el-button>
+        <el-button @click="resetFilters">重置</el-button>
       </div>
 
-      <el-table :data="state.items" v-loading="loading" border stripe style="width: 100%;">
+      <div class="mobile-items" v-loading="loading">
+        <el-empty v-if="!state.items.length" :image-size="72" description="暂无记录" />
+        <article v-for="row in state.items" :key="row.id">
+          <small>{{ row.created_at }}</small>
+          <el-tag :type="tagType(row.action)" size="small">{{ actionLabel(row.action) }}</el-tag>
+          <p>{{ row.summary }}</p>
+        </article>
+      </div>
+      <el-table class="desktop-list" :data="state.items" v-loading="loading" border stripe style="width: 100%;">
         <el-table-column prop="created_at" label="时间" width="160" />
         <el-table-column label="操作类型" width="140" align="center">
           <template #default="{ row }">
@@ -42,9 +59,9 @@
           v-model:page-size="pagination.pageSize"
           :page-sizes="[15, 30, 50]"
           :total="state.total"
-          layout="total, sizes, prev, pager, next"
+          layout="total, sizes, prev, pager, next, jumper" :pager-count="5"
           background
-          @size-change="loadLogs"
+          @size-change="onFilterChange"
           @current-change="loadLogs"
         />
       </div>
@@ -57,7 +74,9 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { apiRequest } from '../api'
 
+const dates = reactive({start:'',end:''})
 const loading = ref(false)
+const keyword = ref('')
 const actionFilter = ref('all')
 const pagination = reactive({ page: 1, pageSize: 15 })
 const state = reactive({ items: [], total: 0 })
@@ -76,6 +95,8 @@ const LABELS = {
   device_unbind: '解绑设备',
   preset_save: '保存预设',
   change_password: '修改密码',
+  mail_settings: '发件配置',
+  bind_email: '绑定邮箱',
   admin_reset_password: '重置密码',
   admin_settings: '商业配置',
 }
@@ -95,9 +116,12 @@ async function loadLogs() {
   loading.value = true
   try {
     const qs = new URLSearchParams({
+      start: dates.start || '',
+      end: dates.end || '',
       page: String(pagination.page),
       page_size: String(pagination.pageSize),
       action: actionFilter.value,
+      keyword: keyword.value.trim(),
     })
     const res = await apiRequest(`/api/v1/logs?${qs.toString()}`)
     state.items = res.items || []
@@ -107,6 +131,13 @@ async function loadLogs() {
   } finally {
     loading.value = false
   }
+}
+
+function resetFilters() {
+  dates.start = dates.end = ''
+  keyword.value = ''
+  actionFilter.value = 'all'
+  onFilterChange()
 }
 
 function onFilterChange() {

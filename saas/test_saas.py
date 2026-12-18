@@ -476,6 +476,8 @@ def test_storage_addon_activates_base_and_pagination_and_transfer_online(tmp_pat
             headers={"X-CSRF-Token": p_csrf},
         )
         assert r.status_code == 200
+    assert parent.get("/api/v1/assets?start=2025-12-01&end=2025-11-01").status_code == 400
+    assert parent.get("/api/v1/assets?end=2000-01-01").get_json()["total"] == 0
     page1 = parent.get("/api/v1/assets?page=1&page_size=2").get_json()
     page2 = parent.get("/api/v1/assets?page=2&page_size=2").get_json()
     assert page1["total"] == 3 and len(page1["items"]) == 2
@@ -682,3 +684,78 @@ def test_midnight_rollover_daily_usage_with_clock_skew(tmp_path: Path):
 
 
 
+
+
+def test_mail_signup_recovery_and_legacy_binding(tmp_path, monkeypatch):
+    import queue
+    import re
+    from saas import mailer
+
+    config = _make_config(tmp_path)
+    db, _, web, *_ = build_apps(config)
+    admin, legacy, family, guest = (web.test_client() for _ in range(4))
+    arrivals = queue.Queue()
+    monkeypatch.setattr(mailer, "deliver", lambda cfg, address, subject, body: arrivals.put((address, body)))
+
+    def post(client, path, **body):
+        return client.post("/api/v1/" + path, json=body, headers={"X-CSRF-Token": _get_csrf(client)})
+
+    def issue(client, purpose, email):
+        response = post(client, "auth/email-code", email=email, purpose=purpose)
+        assert response.status_code == 200
+        receiver, body = arrivals.get(timeout=3)
+        assert receiver == email.lower()
+        return re.search(r"\d{6}", body).group()
+
+    _register(legacy, "legacy", "old-password")
+    assert post(legacy, "admin/mail").status_code == 403
+    assert post(guest, "auth/email-code", purpose="reset", email="n@example.org").status_code == 400
+    _login(admin, config.admin_username, config.admin_password)
+    settings = dict(host="smtp.example.org", port=465, sender="from@example.org", enabled=True)
+    result = post(admin, "admin/mail", password="test-only-pass", **settings)
+    assert result.get_json()["settings"] == settings
+    assert post(admin, "admin/mail", **settings).status_code == 200
+    assert post(admin, "admin/mail", **{**settings, "host": "other.example.org"}).status_code == 400
+    with db.connection() as cur:
+        assert "test-only-pass" not in cur.execute("SELECT payload FROM smtp_settings").fetchone()["payload"]
+    assert post(admin, "admin/mail/test").status_code == 200
+    assert arrivals.get(timeout=2)[0] == settings["sender"]
+    email = "Family@example.org"
+    code = issue(family, "register", email)
+    assert post(family, "auth/email-code", purpose="register", email=email).status_code == 400
+    wrong = "111111" if code != "111111" else "222222"
+    assert post(family, "auth/register", email=email, code=wrong, password="first-pass").status_code == 400
+    created = post(family, "auth/register", email=email, code=code, password="first-pass").get_json()
+    assert created["user"]["email"] == email.lower()
+    assert post(guest, "auth/reset", email=email, code=code, password="second-pass").status_code == 400
+    assert post(guest, "auth/email-code", email="unknown@example.org", purpose="reset").status_code == 200
+    code = issue(guest, "reset", email)
+    assert post(guest, "auth/reset", email=email, code=code, password="second-pass").status_code == 200
+    assert post(guest, "auth/reset", email=email, code=code, password="replay").status_code == 400
+    assert not family.get("/api/v1/me").get_json()["authenticated"]
+    assert post(guest, "auth/login", username=email, password="first-pass").status_code == 400
+    _login(guest, email, "second-pass")
+    email = "legacy@example.org"
+    code = issue(legacy, "bind", email)
+    assert post(legacy, "auth/bind", email=email, code=code, password="bad").status_code == 400
+    assert post(legacy, "auth/bind", email=email, code=code, password="old-password").status_code == 200
+    records = legacy.get("/api/v1/logs", query_string={"keyword": "验证邮箱", "action": "bind_email"}).get_json()
+    assert records["total"] == 1
+    assert legacy.get("/api/v1/logs?start=invalid").status_code == 400
+    _login(web.test_client(), email, "old-password")
+    _login(web.test_client(), "legacy", "old-password")
+    code = issue(legacy, "reset", email)
+    for _ in range(mailer.MAX_ATTEMPTS):
+        wrong = "111111" if code != "111111" else "222222"
+        assert post(guest, "auth/reset", email=email, code=wrong, password="blocked").status_code == 400
+    assert post(guest, "auth/reset", email=email, code=code, password="blocked").status_code == 400
+    with db.transaction() as cur:
+        cur.execute("UPDATE mail_codes SET sent=0")
+    code = issue(legacy, "reset", email)
+    with db.transaction() as cur:
+        cur.execute("UPDATE mail_codes SET sent=0")
+    assert post(guest, "auth/reset", email=email, code=code, password="expired").status_code == 400
+    code = issue(legacy, "reset", email)
+    assert post(legacy, "auth/password", old_password="old-password", new_password="fresh-pass").status_code == 200
+    assert legacy.get("/api/v1/me").get_json()["authenticated"]
+    assert post(guest, "auth/reset", email=email, code=code, password="stale-pass").status_code == 400

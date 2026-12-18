@@ -1,18 +1,22 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { authState, refreshMe } from './api'
-import AuthView from './views/AuthView.vue'
-import DashboardView from './views/DashboardView.vue'
-import MaterialsView from './views/MaterialsView.vue'
-import LogsView from './views/LogsView.vue'
-import BillingView from './views/BillingView.vue'
-import AdminView from './views/AdminView.vue'
+import LandingView from './views/LandingView.vue'
+const AuthView = () => import('./views/AuthView.vue')
+const DashboardView = () => import('./views/DashboardView.vue')
+const MaterialsView = () => import('./views/MaterialsView.vue')
+const LogsView = () => import('./views/LogsView.vue')
+const BillingView = () => import('./views/BillingView.vue')
+const AdminView = () => import('./views/AdminView.vue')
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior: () => ({ top: 0 }),
   routes: [
+    { path: '/', name: 'home', component: LandingView, meta: { public: true } },
+    { path: '/forgot', name: 'forgot', component: AuthView, meta: { guest: true, authMode: 'forgot' } },
     { path: '/login', name: 'login', component: AuthView, meta: { guest: true, authMode: 'login' } },
     { path: '/register', name: 'register', component: AuthView, meta: { guest: true, authMode: 'register' } },
-    { path: '/', name: 'dashboard', component: DashboardView, meta: { requiresAuth: true } },
+    { path: '/dashboard', name: 'dashboard', component: DashboardView, meta: { requiresAuth: true } },
     { path: '/materials', name: 'materials', component: MaterialsView, meta: { requiresAuth: true } },
     { path: '/logs', name: 'logs', component: LogsView, meta: { requiresAuth: true } },
     { path: '/billing', name: 'billing', component: BillingView, meta: { requiresAuth: true } },

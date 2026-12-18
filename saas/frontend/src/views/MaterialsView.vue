@@ -4,12 +4,12 @@
       <div class="card-header">
         <div style="flex: 1; min-width: 240px;">
           <div class="card-title" style="margin-bottom: 8px;">
-            <el-icon><FolderOpened /></el-icon>学习素材库与存储配额
+            <el-icon><FolderOpened /></el-icon>素材空间
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px;">
             <span>
-              单文件上限 {{ ent.single_file_limit_text }} ·
-              存储后端：{{ authState.storageMode === 'oss' ? '阿里云 OSS + CDN' : '云服务器本地磁盘' }}
+              单文件上限 {{ ent.single_file_limit_text }}
+              <span class="storage-backend"> · {{ authState.storageMode === 'oss' ? '阿里云 OSS + CDN' : '云服务器本地磁盘' }}</span>
             </span>
             <strong>{{ state.used_text }} / {{ state.quota_text }}</strong>
           </div>
@@ -26,8 +26,8 @@
     <el-card v-if="ent.active" shadow="never">
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
         <div>
-          <div style="font-weight: 600; margin-bottom: 4px;">上传 CSV 题库、MP4 视频或整套 ZIP 压缩包</div>
-          <el-text type="info" size="small">支持把全部课程视频打包成一个 .zip 压缩包一次上传，服务端自动解压、去重并保留子目录顺序。</el-text>
+          <div style="font-weight: 600; margin-bottom: 4px;">上传题库或视频</div>
+          <el-text type="info" size="small">支持 CSV、MP4 或整套 ZIP。上传后自动去重，保留章节目录。</el-text>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <input ref="fileInput" type="file" accept=".csv,.mp4" multiple hidden @change="onFilesPicked" />
@@ -68,10 +68,24 @@
           @keyup.enter="onFilterChange"
           @clear="onFilterChange"
         />
+        <div class="date-filter">
+          <el-date-picker v-model="dates.start" value-format="YYYY-MM-DD" placeholder="开始日期" @change="onFilterChange" />
+          <el-date-picker v-model="dates.end" value-format="YYYY-MM-DD" placeholder="结束日期" @change="onFilterChange" />
+        </div>
         <el-button type="primary" plain @click="onFilterChange">查询</el-button>
+        <el-button @click="resetFilters">重置</el-button>
       </div>
 
-      <el-table :data="state.items" v-loading="loading" border stripe style="width: 100%;">
+      <div class="mobile-items" v-loading="loading">
+        <el-empty v-if="!state.items.length" :image-size="72" description="暂无记录" />
+        <article v-for="row in state.items" :key="row.id">
+          <small>{{ row.created_at }}</small>
+          <el-tag size="small">{{ row.kind === 'video' ? '视频' : '题库' }} · {{ row.size_text }}</el-tag>
+          <p>{{ row.name }}</p>
+          <el-button type="danger" link :loading="deleting === row.id" @click="onDelete(row)">删除素材</el-button>
+        </article>
+      </div>
+      <el-table class="desktop-list" :data="state.items" v-loading="loading" border stripe style="width: 100%;">
         <el-table-column prop="name" label="素材名称 / 相对路径" min-width="260" show-overflow-tooltip />
         <el-table-column label="类型" width="100" align="center">
           <template #default="{ row }">
@@ -84,7 +98,7 @@
         <el-table-column prop="created_at" label="上传时间" width="155" />
         <el-table-column label="操作" width="100" align="center" fixed="right">
           <template #default="{ row }">
-            <el-button type="danger" link size="small" @click="onDelete(row)">删除</el-button>
+            <el-button type="danger" link size="small" :loading="deleting === row.id" @click="onDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -95,9 +109,9 @@
           v-model:page-size="pagination.pageSize"
           :page-sizes="[10, 20, 50]"
           :total="state.total"
-          layout="total, sizes, prev, pager, next"
+          layout="total, sizes, prev, pager, next, jumper" :pager-count="5"
           background
-          @size-change="loadAssets"
+          @size-change="onFilterChange"
           @current-change="loadAssets"
         />
       </div>
@@ -132,7 +146,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiRequest, authState, createUploadTask, refreshMe } from '../api'
 
+const dates = reactive({start:'',end:''})
 const loading = ref(false)
+const deleting = ref(null)
 const uploading = ref(false)
 const uploadPercent = ref(0)
 const uploadStatusText = ref('')
@@ -167,6 +183,8 @@ async function loadAssets() {
   loading.value = true
   try {
     const qs = new URLSearchParams({
+      start: dates.start || '',
+      end: dates.end || '',
       page: String(pagination.page),
       page_size: String(pagination.pageSize),
       kind: filters.kind,
@@ -183,6 +201,13 @@ async function loadAssets() {
   } finally {
     loading.value = false
   }
+}
+
+function resetFilters() {
+  dates.start = dates.end = ''
+  filters.kind = 'all'
+  filters.keyword = ''
+  onFilterChange()
 }
 
 function onFilterChange() {
@@ -273,6 +298,8 @@ async function onZipPicked(evt) {
 }
 
 async function onDelete(row) {
+  if (deleting.value !== null) return
+  deleting.value = row.id
   try {
     await ElMessageBox.confirm(`确定删除「${row.name}」并释放 ${row.size_text} 云存储空间？`, '删除素材', {
       type: 'warning',
@@ -285,6 +312,8 @@ async function onDelete(row) {
     await loadAssets()
   } catch (err) {
     if (err !== 'cancel') ElMessage.error(err.message || '删除失败')
+  } finally {
+    deleting.value = null
   }
 }
 

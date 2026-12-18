@@ -34,11 +34,11 @@ def validate_csrf(submitted: str) -> bool:
     return bool(expected) and secrets.compare_digest((submitted or "").encode(), expected.encode())
 
 
-def register_user(db: Database, username: str, password: str, role: str = "parent") -> dict[str, Any]:
+def register_user(db: Database, username: str, password: str, role: str = "parent", *, verified_email: str = "") -> dict[str, Any]:
     clean_user = (username or "").strip()
     if not USERNAME_PATTERN.fullmatch(clean_user):
         raise ValueError("账号需为 3–32 位字母、数字、下划线或手机号。")
-    if len(password or "") < 6 or len(password) > 128:
+    if not isinstance(password, str) or not 6 <= len(password) <= 128:
         raise ValueError("密码长度需在 6–128 位之间。")
     now = utcnow()
     pwd_hash = hash_password(password)
@@ -46,6 +46,10 @@ def register_user(db: Database, username: str, password: str, role: str = "paren
         existing = cur.execute("SELECT id FROM users WHERE username = %s", (clean_user,)).fetchone()
         if existing is not None:
             raise ValueError("该账号已被注册，请直接登录或更换账号名。")
+        if verified_email and cur.execute(
+            "SELECT user_id FROM account_emails WHERE email=%s FOR UPDATE", (verified_email,)
+        ).fetchone():
+            raise ValueError("该邮箱已绑定，请直接登录。")
         cur.execute(
             """
             INSERT INTO users (username, password_hash, role, plan_tier, base_lifetime, created_at)
@@ -54,13 +58,21 @@ def register_user(db: Database, username: str, password: str, role: str = "paren
             (clean_user, pwd_hash, role, now),
         )
         user_id = cur.lastrowid
+        if verified_email:
+            cur.execute("INSERT INTO account_emails (user_id, email) VALUES (%s, %s)", (user_id, verified_email))
         return cur.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
 
 
 def authenticate_user(db: Database, username: str, password: str) -> dict[str, Any]:
     clean_user = (username or "").strip()
     with db.connection() as cur:
-        user = cur.execute("SELECT * FROM users WHERE username = %s", (clean_user,)).fetchone()
+        if "@" in clean_user:
+            user = cur.execute(
+                "SELECT u.* FROM users u JOIN account_emails e ON e.user_id=u.id WHERE e.email=%s",
+                (clean_user.lower(),),
+            ).fetchone()
+        else:
+            user = cur.execute("SELECT * FROM users WHERE username = %s", (clean_user,)).fetchone()
     if user is None or not verify_password(user["password_hash"], password or ""):
         raise ValueError("账号或密码错误。")
     if user.get("disabled"):
@@ -87,7 +99,7 @@ def ensure_admin_account(db: Database, username: str, password: str) -> bool:
         return True
 
 
-def change_user_password(db: Database, user_id: int, old_password: str, new_password: str) -> None:
+def change_user_password(db: Database, user_id: int, old_password: str, new_password: str) -> str:
     if len(new_password or "") < 6 or len(new_password) > 128:
         raise ValueError("新密码长度需在 6–128 位之间。")
     with db.transaction() as cur:
@@ -96,7 +108,9 @@ def change_user_password(db: Database, user_id: int, old_password: str, new_pass
             raise ValueError("账号不存在。")
         if not verify_password(user["password_hash"], old_password or ""):
             raise ValueError("原密码不正确。")
-        cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_password), user_id))
+        updated = hash_password(new_password)
+        cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (updated, user_id))
+        return updated
 
 
 def admin_reset_password(db: Database, target_user_id: int, new_password: str) -> str:

@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 
 export const authState = reactive({
   loaded: false,
+  mailEnabled: false,
   authenticated: false,
   csrf: '',
   storageMode: 'local',
@@ -29,6 +30,7 @@ export const authState = reactive({
 
 function applyMe(data) {
   authState.loaded = true
+  authState.mailEnabled = !!data.mail_enabled
   authState.authenticated = !!data.authenticated
   authState.csrf = data.csrf || authState.csrf
   authState.storageMode = data.storage_mode || 'local'
