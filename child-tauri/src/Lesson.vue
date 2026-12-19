@@ -12,6 +12,7 @@ import {
   FullScreen,
   WarningFilled,
   Bell,
+  RefreshLeft,
 } from '@element-plus/icons-vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -25,8 +26,36 @@ const busy = ref(false),
   feedback = ref(''),
   ok = ref(true),
   error = ref(''),
-  serial = ref(0)
+  serial = ref(0),
+  audioToast = ref('')
+let audioToastTimer = null
 const command = (action, value = null) => invoke('lesson', { action, value })
+
+function playSuccessChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const notes = [523.25, 659.25, 783.99]
+    const now = ctx.currentTime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11)
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11)
+      gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.11 + 0.025)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.34)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + idx * 0.11)
+      osc.stop(now + idx * 0.11 + 0.36)
+    })
+    setTimeout(() => ctx.close().catch(() => {}), 900)
+  } catch {
+    // ignore audio synthesis errors
+  }
+}
 // 追加题目后进度分母以本轮新目标为准。
 const progress = computed(() => Math.round((100 * q.value.done) / q.value.total))
 const clock = (ms) =>
@@ -54,8 +83,12 @@ function render(next) {
   if (next?.text !== q.value?.text) {
     document.querySelector('.questions')?.scrollTo(0, 0)
   }
-  const focus = next?.mode === 'Typing' && q.value?.mode !== 'Typing'
+  const prevMode = q.value?.mode
+  const focus = next?.mode === 'Typing' && prevMode !== 'Typing'
   q.value = next
+  if (next?.mode === 'Done' && prevMode !== 'Done') {
+    playSuccessChime()
+  }
   if (focus) nextTick(() => field.value?.focus())
 }
 /** 提交给 Rust 判定，避免前端直接写入进度或结束状态。 */
@@ -68,7 +101,7 @@ async function submit(action, value) {
       emergency.value = value
       error.value = pin.value = ''
       if (!value) nextTick(() => field.value?.focus())
-    } else if (!['rate', 'volume', 'fullscreen'].includes(action)) {
+    } else if (!['rate', 'volume', 'fullscreen', 'rewind', 'reconnectAudio'].includes(action)) {
       render(result.question)
       typed.value = ''
       feedback.value = result.message
@@ -102,6 +135,21 @@ function toggleFullscreen() {
   q.value.video.fullscreen = next
   command('fullscreen', next).catch(() => {})
 }
+function rewindVideo() {
+  if (!q.value?.video?.duration) return
+  command('rewind', 10000).catch(() => {})
+}
+function reconnectAudio() {
+  command('reconnectAudio').catch(() => {})
+  audioToast.value = '已重连声音'
+  clearTimeout(audioToastTimer)
+  audioToastTimer = setTimeout(() => {
+    audioToast.value = ''
+  }, 1800)
+}
+function dismissDone() {
+  command('dismissDone').catch(() => {})
+}
 function shortcut(event) {
   // 输入法候选、PIN 和长按键不能触发答题。
   if (!q.value || emergency.value || event.repeat || event.isComposing) return
@@ -114,6 +162,11 @@ function shortcut(event) {
     if (event.key === 'f' || event.key === 'F') {
       event.preventDefault()
       toggleFullscreen()
+      return
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      rewindVideo()
       return
     }
   }
@@ -139,6 +192,15 @@ onUnmounted(() => {
 
 <template>
   <div class="study" v-if="q" :class="{ cinema: q.mode === 'Video', 'cinema-full': q.mode === 'Video' && q.video?.fullscreen }">
+    <section v-if="q.mode === 'Done'" class="done-card box" role="status" aria-live="polite">
+      <div class="done-badge">
+        <el-icon><StarFilled /></el-icon>
+      </div>
+      <h2>太棒啦！本轮学习任务已完成 🎉</h2>
+      <p>认真学习的你真厉害！可以继续放松一会儿，记得保护眼睛哦～</p>
+      <el-button type="primary" size="large" @click="dismissDone">立即返回</el-button>
+    </section>
+    <template v-else>
     <div v-if="q.mode !== 'Video'" class="studyhead row">
       <img src="./book.svg" alt="" />
       <b>学习端</b><span class="subject">{{ q.subject || '学习练习' }}</span>
@@ -232,6 +294,7 @@ onUnmounted(() => {
             <li><el-icon><CircleCheckFilled /></el-icon>需要<b>完整看完本节视频</b>，才算完成本轮学习任务</li>
             <li><el-icon><Bell /></el-icon>当前已看 <b>{{ clock(q.video.position) }}</b> / {{ clock(q.video.duration) }}，还剩 <b>{{ remainingClock(q.video) }}</b></li>
           </ul>
+          <p class="away-light-tip">小提示：如果正坐在屏幕前仍未恢复，请稍微调亮室内灯光或正对摄像头哦。</p>
         </div>
       </div>
       <div v-else-if="!q.video.playing" class="paused">
@@ -241,6 +304,9 @@ onUnmounted(() => {
         <p v-else-if="q.video.duration">回到镜头前，视频会自动继续播放。</p>
       </div>
       <div class="transport row" :class="{ docked: q.video.fullscreen }">
+        <button class="rewind-btn row" @click="rewindVideo" title="没听清？回听 10 秒 (←)">
+          <el-icon><RefreshLeft /></el-icon>回听10秒
+        </button>
         <span class="time-label">{{ clock(q.video.position) }} / {{ clock(q.video.duration) }}</span>
         <span v-if="q.video.duration" class="remain-pill">剩 {{ remainingClock(q.video) }}</span>
         <el-progress
@@ -248,8 +314,15 @@ onUnmounted(() => {
           :show-text="false"
           :percentage="q.video.duration ? Math.min(100, (100 * q.video.position) / q.video.duration) : 0"
         />
-        <div class="volume-box row" title="调节视频音量">
-          <span class="vol-icon" aria-hidden="true">🔊</span>
+        <div class="volume-box row" title="调节视频音量；点击喇叭可重连耳机/扬声器声音">
+          <button
+            class="vol-reconnect"
+            type="button"
+            @click="reconnectAudio"
+            title="拔插耳机无声？点此重连声音"
+          >
+            🔊{{ audioToast ? ' ' + audioToast : '' }}
+          </button>
           <input
             class="vol-slider"
             type="range"
@@ -283,6 +356,7 @@ onUnmounted(() => {
     <button v-if="!(q.mode === 'Video' && q.video?.fullscreen)" class="rescue row" @click="submit('emergency', true)">
       <el-icon><Lock /></el-icon>家长紧急解锁
     </button>
+    </template>
     <el-dialog
       :model-value="emergency"
       title="家长紧急解锁"

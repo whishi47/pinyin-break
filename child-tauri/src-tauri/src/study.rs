@@ -165,9 +165,21 @@ impl Display {
         if volume != v.volume_percent {
             let _ = v.set_volume(volume);
         }
+        if e.pending_audio_reconnect {
+            e.pending_audio_reconnect = false;
+            let _ = v.reconnect_audio(s.video_position_milliseconds);
+        }
+        if e.pending_rewind_ms > 0 {
+            let delta = std::mem::take(&mut e.pending_rewind_ms);
+            if v.rewind(delta, &mut s.video_position_milliseconds).is_ok() {
+                e.dirty = true;
+            }
+        }
         let before = s.video_position_milliseconds;
-        if v.tick(!e.emergency, &mut s.video_position_milliseconds)? {
+        let grace_ms = s.settings.face_grace_ms();
+        if v.tick(!e.emergency, grace_ms, &mut s.video_position_milliseconds)? {
             s.video_ended();
+            e.celebrate_until = Some(Instant::now() + Duration::from_millis(1800));
             return Ok(Value::Null);
         }
         e.dirty |= before != s.video_position_milliseconds;
@@ -238,15 +250,22 @@ fn question(s: &Session) -> Value {
 
 pub(super) fn render(e: &mut Engine, app: &AppHandle) {
     DISPLAY.with_borrow_mut(|display| unsafe {
-        if !display.active && !e.s.practice_required {
+        let celebrating = e.celebrate_until.is_some_and(|t| Instant::now() < t);
+        if !celebrating && e.celebrate_until.is_some() {
+            e.celebrate_until = None;
+        }
+        if !display.active && !e.s.practice_required && !celebrating {
             return;
         }
         let w = app.get_webview_window("lesson").unwrap();
         if e.s.practice_required {
+            e.celebrate_until = None;
             if !display.active {
                 e.panel = None;
                 e.emergency = false;
                 e.video_fullscreen = false;
+                e.pending_rewind_ms = 0;
+                e.pending_audio_reconnect = false;
                 e.playing = false;
                 let _ = app.get_webview_window("main").unwrap().hide();
                 let _ = app.emit_to("main", "panel-close", ());
@@ -281,6 +300,21 @@ pub(super) fn render(e: &mut Engine, app: &AppHandle) {
             }
         }
         if !e.s.practice_required {
+            if e.celebrate_until.is_some_and(|t| Instant::now() < t) {
+                // 正常完成任务时立刻释放摄像头和视频画面，展示 1.8 秒鼓励小动画后再自动关闭。
+                display.player.take();
+                if !display.surface.is_null() {
+                    ShowWindow(display.surface, SW_HIDE);
+                }
+                let q = json!({"mode": "Done"});
+                if q != display.last {
+                    let _ = w.emit("study", &q);
+                    display.last = q;
+                    let _ = e.persist();
+                }
+                return;
+            }
+            e.celebrate_until = None;
             e.video_fullscreen = false;
             display.clear();
             let _ = w.hide();
@@ -295,7 +329,14 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
     with_engine(window.app_handle(), |e| -> Result<Value> {
         ensure!(window.label() == "lesson", "请使用学习窗口");
         if action == "read" {
+            if !e.s.practice_required && e.celebrate_until.is_some_and(|t| Instant::now() < t) {
+                return Ok(json!({"mode": "Done"}));
+            }
             return Ok(question(&e.s));
+        }
+        if action == "dismissDone" {
+            e.celebrate_until = None;
+            return Ok(json!({"message": "", "correct": true, "question": Value::Null}));
         }
         ensure!(e.s.practice_required, "本轮已完成");
         let mut message = String::new();
@@ -304,11 +345,15 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
             "emergency" => e.emergency = value.as_bool().context("状态无效")?,
             "unlock" => {
                 e.verify(value.as_str().context("请输入 PIN")?)?;
+                e.celebrate_until = None;
                 e.s.finish();
             }
             "answer" if e.s.active_lesson == "Typing" => {
                 let raw = value.as_str().context("请输入答案")?.trim();
                 correct = e.s.submit(raw);
+                if correct && !e.s.practice_required {
+                    e.celebrate_until = Some(Instant::now() + Duration::from_millis(1800));
+                }
                 message = if correct {
                     "答对了，继续加油！".into()
                 } else {
@@ -321,6 +366,9 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
                 let outcome = e.s.submit_choice(index as usize).context("请先阅读本课")?;
                 use model::ChoiceOutcome::*;
                 correct = matches!(outcome, Correct | Completed);
+                if matches!(outcome, Completed) {
+                    e.celebrate_until = Some(Instant::now() + Duration::from_millis(1800));
+                }
                 message = match outcome {
                     WrongPenaltyAdded => "累计答错 3 次，追加 1 题。错题稍后再练".into(),
                     WrongRequeued => "这道题稍后再练，可以回顾左侧短文".into(),
@@ -342,12 +390,26 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
             "fullscreen" if e.s.active_lesson == "Video" => {
                 e.video_fullscreen = value.as_bool().context("全屏状态无效")?;
             }
+            "rewind" if e.s.active_lesson == "Video" => {
+                e.pending_rewind_ms = value.as_u64().unwrap_or(10_000).clamp(1_000, 30_000);
+            }
+            "reconnectAudio" if e.s.active_lesson == "Video" => {
+                e.pending_audio_reconnect = true;
+            }
             _ => anyhow::bail!("当前任务不支持该操作"),
         }
-        if !matches!(action.as_str(), "emergency" | "fullscreen") {
+        if !matches!(
+            action.as_str(),
+            "emergency" | "fullscreen" | "rewind" | "reconnectAudio"
+        ) {
             e.persist()?;
         }
-        Ok(json!({"message":message,"correct":correct,"question":question(&e.s)}))
+        let next_q = if !e.s.practice_required && e.celebrate_until.is_some() {
+            json!({"mode": "Done"})
+        } else {
+            question(&e.s)
+        };
+        Ok(json!({"message":message,"correct":correct,"question":next_q}))
     })
     .map_err(|err| err.to_string())
 }

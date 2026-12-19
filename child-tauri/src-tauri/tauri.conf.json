@@ -1,6 +1,6 @@
 {
   "productName": "PinyinBreak",
-  "version": "3.0.4",
+  "version": "3.0.5",
   "identifier": "com.pinyinbreak.child",
   "build": {
     "beforeBuildCommand": "npm run build",
@@ -31,6 +31,22 @@
         "closable": false,
         "skipTaskbar": true,
         "alwaysOnTop": true,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "notice",
+        "title": "学习端提醒",
+        "decorations": false,
+        "visible": false,
+        "resizable": false,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focusable": false,
+        "width": 360,
+        "height": 88,
         "dragDropEnabled": false
       }
     ],

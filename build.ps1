@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '视频学习支持默认强制有声（自动解除系统静音）、音量滑块调节、一键全屏播放；离开屏幕暂停时弹出友好规则提醒并将人脸防抖优化至 2.2 秒，并显示剩余观看时长。'
+                notes = '新增游戏结束前 2 分钟/30 秒温柔预告浮窗、视频回听 10 秒、任务完成鼓励动画与叮咚音效、暗光人脸防抖宽容度（2秒/4秒）设置及拔插耳机一键重连声音。'
                 sha256 = $hash
                 size = $package.Length
             }

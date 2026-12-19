@@ -21,6 +21,8 @@ struct Form {
     title: String,
     minutes: u64,
     count: usize,
+    #[serde(default)]
+    face_grace: u32,
     enabled: bool,
     autorun: bool,
     mode: String,
@@ -104,7 +106,7 @@ fn view(e: &mut Engine) -> Value {
     json!({"status":e.status(),"version":env!("CARGO_PKG_VERSION"),"hasPin":!c.pin_hash.is_empty(),
         "storage":c.material_root(&e.dir),"subjects":SUBJECTS,"rows":rows,"bank":c.question_bank.rows.len(),
         "form":{"game":c.game_path,"extraGames":c.extra_games,"title":c.title_keyword,"minutes":c.limit_minutes,"count":c.practice_length,
-        "enabled":c.enabled,"autorun":c.start_with_windows,"mode":c.lesson_mode,"subject":c.subject,
+        "faceGrace":if c.face_grace_seconds >= 4 { 4 } else { 2 },"enabled":c.enabled,"autorun":c.start_with_windows,"mode":c.lesson_mode,"subject":c.subject,
         "tasks":c.selected_tasks,"pin":"","confirm":""}})
 }
 
@@ -211,6 +213,7 @@ fn save(e: &mut Engine, f: Form) -> Result<()> {
     c.start_with_windows = f.autorun;
     c.limit_minutes = f.minutes;
     c.practice_length = f.count;
+    c.face_grace_seconds = if f.face_grace >= 4 { 4 } else { 2 };
     c.lesson_mode = f.mode;
     c.selected_tasks = f.tasks;
     c.subject = f.subject;

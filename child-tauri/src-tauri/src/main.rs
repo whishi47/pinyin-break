@@ -49,6 +49,12 @@ struct Engine {
     remote: sync::Remote,
     emergency: bool,
     video_fullscreen: bool,
+    pending_rewind_ms: u64,
+    pending_audio_reconnect: bool,
+    celebrate_until: Option<Instant>,
+    notice_until: Option<Instant>,
+    warned_two_min: bool,
+    warned_thirty_sec: bool,
     failures: u32,
     retry: Instant,
 }
@@ -74,6 +80,12 @@ impl Engine {
             remote: sync::Remote::new(),
             emergency: false,
             video_fullscreen: false,
+            pending_rewind_ms: 0,
+            pending_audio_reconnect: false,
+            celebrate_until: None,
+            notice_until: None,
+            warned_two_min: false,
+            warned_thirty_sec: false,
             failures: 0,
             retry: now,
         })
@@ -100,6 +112,88 @@ impl Engine {
         Ok(())
     }
 
+    fn update_notice(&mut self, app: &AppHandle) {
+        let Some(notice) = app.get_webview_window("notice") else {
+            return;
+        };
+        if self.s.practice_required || self.s.round_milliseconds < 5_000 {
+            self.warned_two_min = false;
+            self.warned_thirty_sec = false;
+        }
+        if self.s.practice_required {
+            if self.notice_until.take().is_some() {
+                let _ = notice.hide();
+            }
+            return;
+        }
+        if self.playing && self.s.settings.enabled && !self.s.settings.pin_hash.is_empty() {
+            let limit_ms = self.s.settings.limit_minutes.saturating_mul(60_000);
+            let remaining = limit_ms.saturating_sub(self.s.round_milliseconds);
+            let mut prompt: Option<(&str, &str)> = None;
+            if self.s.settings.limit_minutes >= 2
+                && remaining <= 30_000
+                && remaining > 2_000
+                && !self.warned_thirty_sec
+            {
+                self.warned_thirty_sec = true;
+                self.warned_two_min = true;
+                prompt = Some(("还有 30 秒进入学习时间", "请准备保存进度，等会儿就能继续玩啦～"));
+            } else if self.s.settings.limit_minutes >= 5
+                && remaining <= 120_000
+                && remaining > 35_000
+                && !self.warned_two_min
+            {
+                self.warned_two_min = true;
+                prompt = Some(("本轮游戏还剩 2 分钟", "可以开始准备收尾啦，时间到后轻松学一会儿～"));
+            }
+            if let Some((title, body)) = prompt {
+                let _ = notice.emit("notice", json!({"title": title, "body": body}));
+                if let Ok(hwnd) = notice.hwnd() {
+                    unsafe {
+                        let (mut px, mut py, mut pw, mut ph) = (0, 0, 1280, 720);
+                        if let Ok(monitors) = notice.available_monitors() {
+                            if let Some(m) = monitors
+                                .iter()
+                                .find(|m| m.position().x == 0 && m.position().y == 0)
+                                .or_else(|| monitors.first())
+                            {
+                                px = m.position().x;
+                                py = m.position().y;
+                                pw = m.size().width as i32;
+                                ph = m.size().height as i32;
+                            }
+                        }
+                        let w_px = (pw * 22 / 100).clamp(340, 460);
+                        let h_px = (ph * 10 / 100).clamp(84, 112);
+                        let margin_x = 24;
+                        let margin_y = 68;
+                        let ex = GetWindowLongW(hwnd.0, GWL_EXSTYLE);
+                        SetWindowLongW(
+                            hwnd.0,
+                            GWL_EXSTYLE,
+                            ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as i32,
+                        );
+                        SetWindowPos(
+                            hwnd.0,
+                            HWND_TOPMOST,
+                            px + pw - w_px - margin_x,
+                            py + ph - h_px - margin_y,
+                            w_px,
+                            h_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+                    }
+                }
+                self.notice_until = Some(Instant::now() + Duration::from_secs(7));
+            }
+        }
+        if self.notice_until.is_some_and(|t| Instant::now() >= t) {
+            self.notice_until = None;
+            let _ = notice.hide();
+        }
+    }
+
     fn tick(&mut self, app: &AppHandle) {
         let now = Instant::now();
         let ms = (now - self.last).as_millis() as u64;
@@ -123,6 +217,7 @@ impl Engine {
                 ShowWindowAsync(fg, SW_MINIMIZE);
             }
         }
+        self.update_notice(app);
         study::render(self, app);
         if self.dirty && self.saved.elapsed().as_secs() >= 2 {
             let _ = self.persist();

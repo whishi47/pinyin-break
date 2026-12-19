@@ -1,5 +1,5 @@
 {
   "identifier": "desktop",
-  "windows": ["main", "lesson"],
+  "windows": ["main", "lesson", "notice"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

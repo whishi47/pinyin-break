@@ -484,6 +484,12 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
               ><el-button :disabled="!state.rows.length" @click="run(() => erase(null))">清空</el-button>
             </div>
             <p>每个文件最多 512 MB。配对后，导入的视频会同步到素材库。</p>
+            <el-form-item label="看视频人脸防抖宽容度" style="margin-bottom: 10px;">
+              <el-radio-group v-model="f.faceGrace">
+                <el-radio :value="2">标准（2 秒，推荐）</el-radio>
+                <el-radio :value="4">宽松（4 秒，适合暗光或爱动的小朋友）</el-radio>
+              </el-radio-group>
+            </el-form-item>
             <el-table :data="state.rows" stripe>
               <template #empty>
                 <div class="empty">

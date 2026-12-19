@@ -26,9 +26,11 @@ import './style.css'
 import './study.css'
 import Parent from './Parent.vue'
 import Lesson from './Lesson.vue'
+import Notice from './Notice.vue'
 
 document.addEventListener('contextmenu', (event) => event.preventDefault())
-const page = getCurrentWindow().label === 'lesson' ? Lesson : Parent
+const label = getCurrentWindow().label
+const page = label === 'lesson' ? Lesson : label === 'notice' ? Notice : Parent
 const app = createApp({ render: () => h(ElConfigProvider, { locale: zhCn }, () => h(page)) })
 for (const component of [
   ElAlert,

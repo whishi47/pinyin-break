@@ -55,6 +55,7 @@ pub struct Settings {
     pub title_keyword: String,
     pub limit_minutes: u64,
     pub practice_length: usize,
+    pub face_grace_seconds: u32,
     pub enabled: bool,
     pub start_with_windows: bool,
     pub pin_salt: String,
@@ -76,6 +77,7 @@ impl Default for Settings {
             title_keyword: String::new(),
             limit_minutes: 30,
             practice_length: 24,
+            face_grace_seconds: 2,
             enabled: true,
             start_with_windows: true,
             pin_salt: String::new(),
@@ -88,6 +90,15 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// 返回人脸检测防抖宽容时间（毫秒）：标准 2.2 秒，宽松 4 秒。
+    pub fn face_grace_ms(&self) -> u64 {
+        if self.face_grace_seconds >= 4 {
+            4000
+        } else {
+            2200
+        }
+    }
+
     /// 返回所有已配置的游戏可执行文件路径（主目标 + 额外游戏/子游戏）。
     pub fn all_game_paths(&self) -> Vec<&str> {
         let mut out = Vec::new();
@@ -862,4 +873,14 @@ fn material_location_survives_restart_without_relocating_session() {
     assert_eq!(loaded.settings.material_root(&data), cache);
     assert_eq!(loaded.settings.game_path, "old.exe");
     fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn face_grace_defaults_to_standard_and_supports_relaxed() {
+    let mut cfg = Settings::default();
+    assert_eq!(cfg.face_grace_ms(), 2200);
+    cfg.face_grace_seconds = 0;
+    assert_eq!(cfg.face_grace_ms(), 2200);
+    cfg.face_grace_seconds = 4;
+    assert_eq!(cfg.face_grace_ms(), 4000);
 }

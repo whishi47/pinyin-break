@@ -252,6 +252,40 @@ impl Video {
             let _ = self.player.UpdateVideo();
         }
     }
+    /// 仅允许向后回退重听（防止快进作弊）。
+    pub fn rewind(&mut self, delta_ms: u64, position: &mut u64) -> Result<()> {
+        ensure!(self.duration > 0, "视频尚未准备好");
+        let step = delta_ms.min(30_000);
+        let target = position.saturating_sub(step);
+        unsafe {
+            let value = PROPVARIANT::from((target.min(self.duration.saturating_sub(1)) * 10000) as i64);
+            self.player.SetPosition(&MFP_POSITIONTYPE_100NS, &value)?;
+        }
+        *position = target;
+        self.ended = false;
+        Ok(())
+    }
+    /// 拔插有线/蓝牙耳机后重连默认音频输出设备并强制解除静音。
+    pub fn reconnect_audio(&mut self, position: u64) -> Result<()> {
+        ensure_system_audio_audible(0.6);
+        unsafe {
+            let _ = self.player.SetMute(false);
+            let _ = self.player.SetVolume(self.volume_percent as f32 / 100.0);
+            if self.duration > 0 {
+                let was_playing = self.playing;
+                if was_playing {
+                    let _ = self.player.Pause();
+                }
+                let target = position.min(self.duration.saturating_sub(1));
+                let value = PROPVARIANT::from((target * 10000) as i64);
+                let _ = self.player.SetPosition(&MFP_POSITIONTYPE_100NS, &value);
+                if was_playing {
+                    let _ = self.player.Play();
+                }
+            }
+        }
+        Ok(())
+    }
     /// 仅切换播放速度，不改变播放位置。
     pub fn set_rate(&mut self, percent: u32) -> Result<()> {
         ensure!(matches!(percent, 100 | 125 | 150), "最高支持 1.5 倍速");
@@ -262,7 +296,7 @@ impl Video {
         self.rate_percent = percent;
         Ok(())
     }
-    pub fn tick(&mut self, allowed: bool, position: &mut u64) -> Result<bool> {
+    pub fn tick(&mut self, allowed: bool, grace_ms: u64, position: &mut u64) -> Result<bool> {
         for (time, sample) in self.faces.try_iter() {
             if sample == Some(true) {
                 self.seen = Some(time);
@@ -300,11 +334,9 @@ impl Video {
         if self.duration == 0 {
             return Ok(false);
         }
-        // 放宽人脸检测防抖至 2.2 秒，避免孩子低头、轻微侧脸或光线波动时频繁黑屏卡顿。
-        let visible = allowed
-            && self
-                .seen
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(2200));
+        // 按家长配置的防抖宽容度（标准 2.2 秒 / 宽松 4 秒），避免孩子低头、侧脸或暗光波动时频繁闪停。
+        let grace = Duration::from_millis(grace_ms.clamp(1500, 6000));
+        let visible = allowed && self.seen.is_some_and(|t| t.elapsed() < grace);
         if self.ended {
             return Ok(visible);
         }

@@ -231,6 +231,52 @@ kbd { background: #f4f8f7; padding: 2px 8px; font: 500 .9em 'Segoe UI'; border-r
 .away-rules li { display: flex; align-items: center; gap: 10px; line-height: 1.5; }
 .away-rules .el-icon { color: #087969; font-size: 19px; flex: none; }
 .away-rules b { color: #075b52; }
+.away-light-tip {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: #6b8482;
+}
+.done-card {
+  width: min(540px, 88vw);
+  padding: 40px 36px 34px;
+  text-align: center;
+  background: #fffffffa;
+  border: 3px solid #68d4ba;
+  animation: donePop .38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.done-badge {
+  width: 78px;
+  height: 78px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #fff4cc;
+  color: #f59e0b;
+  font-size: 44px;
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.25);
+}
+.done-card h2 { font-size: clamp(22px, 2.1vw, 30px); color: #124844; margin: 0 0 10px; }
+.done-card p { font-size: 16px; color: #51706d; margin: 0 0 22px; }
+@keyframes donePop {
+  0% { opacity: 0; transform: scale(0.86) translateY(14px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.rewind-btn {
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e4f7f2;
+  font-size: .92em;
+  flex: none;
+}
+.vol-reconnect {
+  padding: 2px 6px !important;
+  border-radius: 8px;
+  font-size: .92em;
+  color: #e2faf4;
+  white-space: nowrap;
+}
+.vol-reconnect:hover { background: rgba(97, 222, 191, 0.26) !important; }
 .transport {
   position: absolute;
   top: 82%;
