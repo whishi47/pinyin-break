@@ -1,6 +1,18 @@
 <script setup>
 import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
-import { Lock, VideoCamera, Reading, Right, CircleCheckFilled, CaretRight, View, StarFilled } from '@element-plus/icons-vue'
+import {
+  Lock,
+  VideoCamera,
+  Reading,
+  Right,
+  CircleCheckFilled,
+  CaretRight,
+  View,
+  StarFilled,
+  FullScreen,
+  WarningFilled,
+  Bell,
+} from '@element-plus/icons-vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
@@ -21,6 +33,16 @@ const clock = (ms) =>
   [Math.floor((ms || 0) / 60000), Math.floor((ms || 0) / 1000) % 60]
     .map((n) => String(n).padStart(2, '0'))
     .join(':')
+const remainingClock = (v) => clock(Math.max(0, (v?.duration || 0) - (v?.position || 0)))
+const isAwayPaused = computed(
+  () =>
+    q.value?.mode === 'Video' &&
+    q.value?.video &&
+    !q.value.video.playing &&
+    q.value.video.state === 'away' &&
+    q.value.video.duration > 0 &&
+    !emergency.value,
+)
 let stop
 /** 每轮结束清空临时输入，视频事件只更新展示内容。 */
 function render(next) {
@@ -46,7 +68,7 @@ async function submit(action, value) {
       emergency.value = value
       error.value = pin.value = ''
       if (!value) nextTick(() => field.value?.focus())
-    } else if (action !== 'rate') {
+    } else if (!['rate', 'volume', 'fullscreen'].includes(action)) {
       render(result.question)
       typed.value = ''
       feedback.value = result.message
@@ -69,9 +91,32 @@ async function submit(action, value) {
 function answer() {
   if (typed.value.trim()) submit('answer', typed.value)
 }
+function changeVolume(val) {
+  const num = Math.max(10, Math.min(100, Number(val) || 80))
+  if (q.value?.video) q.value.video.volume = num
+  command('volume', num).catch(() => {})
+}
+function toggleFullscreen() {
+  if (!q.value?.video) return
+  const next = !q.value.video.fullscreen
+  q.value.video.fullscreen = next
+  command('fullscreen', next).catch(() => {})
+}
 function shortcut(event) {
   // 输入法候选、PIN 和长按键不能触发答题。
   if (!q.value || emergency.value || event.repeat || event.isComposing) return
+  if (q.value.mode === 'Video' && q.value.video) {
+    if (event.key === 'Escape' && q.value.video.fullscreen) {
+      event.preventDefault()
+      toggleFullscreen()
+      return
+    }
+    if (event.key === 'f' || event.key === 'F') {
+      event.preventDefault()
+      toggleFullscreen()
+      return
+    }
+  }
   if (q.value.mode === 'Choice') {
     if (q.value.reading && ['Enter', ' '].includes(event.key)) {
       event.preventDefault()
@@ -93,7 +138,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="study" v-if="q" :class="{ cinema: q.mode === 'Video' }">
+  <div class="study" v-if="q" :class="{ cinema: q.mode === 'Video', 'cinema-full': q.mode === 'Video' && q.video?.fullscreen }">
     <div v-if="q.mode !== 'Video'" class="studyhead row">
       <img src="./book.svg" alt="" />
       <b>学习端</b><span class="subject">{{ q.subject || '学习练习' }}</span>
@@ -167,37 +212,75 @@ onUnmounted(() => {
       </section>
     </div>
     <template v-else-if="q.video">
-      <div class="studyhead row">
+      <div v-if="!q.video.fullscreen" class="studyhead row">
         <span class="camera row" :class="{ seeing: q.video.playing }">
           <el-icon><VideoCamera /></el-icon>{{ q.video.message }}
         </span>
         <div class="grow" />
         <b class="film-title">{{ q.text }}</b>
       </div>
-      <div v-if="!q.video.playing" class="paused">
+      <!-- 离开屏幕暂停时的醒目弹窗提示 -->
+      <div v-if="isAwayPaused" class="away-modal" role="alertdialog" aria-live="assertive">
+        <div class="away-card">
+          <div class="away-badge">
+            <el-icon><WarningFilled /></el-icon>
+          </div>
+          <h2>视频已暂停，请回到屏幕前！</h2>
+          <p class="away-lead">检测到你离开了屏幕，所以视频自动暂停了哦。</p>
+          <ul class="away-rules">
+            <li><el-icon><VideoCamera /></el-icon>坐回摄像头前，<b>1 秒内会自动继续播放</b>（不用点按钮）</li>
+            <li><el-icon><CircleCheckFilled /></el-icon>需要<b>完整看完本节视频</b>，才算完成本轮学习任务</li>
+            <li><el-icon><Bell /></el-icon>当前已看 <b>{{ clock(q.video.position) }}</b> / {{ clock(q.video.duration) }}，还剩 <b>{{ remainingClock(q.video) }}</b></li>
+          </ul>
+        </div>
+      </div>
+      <div v-else-if="!q.video.playing" class="paused">
         <el-icon><VideoCamera /></el-icon>
         <h2>{{ q.video.message }}</h2>
-        <p v-if="q.video.duration">回到镜头前，视频会自动继续播放。</p>
+        <p v-if="q.video.state === 'starting'">请面向屏幕坐好，马上开始播放（默认开启声音）。</p>
+        <p v-else-if="q.video.duration">回到镜头前，视频会自动继续播放。</p>
       </div>
-      <div class="transport row">
-        <span>{{ clock(q.video.position) }} / {{ clock(q.video.duration) }}</span>
+      <div class="transport row" :class="{ docked: q.video.fullscreen }">
+        <span class="time-label">{{ clock(q.video.position) }} / {{ clock(q.video.duration) }}</span>
+        <span v-if="q.video.duration" class="remain-pill">剩 {{ remainingClock(q.video) }}</span>
         <el-progress
           class="grow"
           :show-text="false"
           :percentage="q.video.duration ? Math.min(100, (100 * q.video.position) / q.video.duration) : 0"
         />
-        <button
-          v-for="r in [100, 125, 150]"
-          :key="r"
-          :class="{ active: q.video.rate === r }"
-          @click="submit('rate', r)"
-        >
-          {{ r / 100 }}×
+        <div class="volume-box row" title="调节视频音量">
+          <span class="vol-icon" aria-hidden="true">🔊</span>
+          <input
+            class="vol-slider"
+            type="range"
+            min="10"
+            max="100"
+            step="5"
+            :value="q.video.volume ?? 80"
+            @input="changeVolume($event.target.value)"
+          />
+          <span class="vol-num">{{ q.video.volume ?? 80 }}%</span>
+        </div>
+        <div class="rate-group row">
+          <button
+            v-for="r in [100, 125, 150]"
+            :key="r"
+            :class="{ active: q.video.rate === r }"
+            @click="submit('rate', r)"
+          >
+            {{ r / 100 }}×
+          </button>
+        </div>
+        <button class="fs-btn row" @click="toggleFullscreen" :title="q.video.fullscreen ? '退出全屏 (Esc)' : '全屏观看 (F)'">
+          <el-icon><FullScreen /></el-icon>{{ q.video.fullscreen ? '退出全屏' : '全屏' }}
+        </button>
+        <button v-if="q.video.fullscreen" class="rescue-inline row" @click="submit('emergency', true)">
+          <el-icon><Lock /></el-icon>解锁
         </button>
       </div>
     </template>
     <div v-if="q.saveError" class="warning">保存失败，请家长检查磁盘空间</div>
-    <button class="rescue row" @click="submit('emergency', true)">
+    <button v-if="!(q.mode === 'Video' && q.video?.fullscreen)" class="rescue row" @click="submit('emergency', true)">
       <el-icon><Lock /></el-icon>家长紧急解锁
     </button>
     <el-dialog

@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '支持自动追踪游戏大厅后台跳转的子游戏进程（如 QQ 游戏大厅等）与多游戏监测，新增家长后台与学习端一键重置游戏计时功能，并支持自定义素材目录。'
+                notes = '视频学习支持默认强制有声（自动解除系统静音）、音量滑块调节、一键全屏播放；离开屏幕暂停时弹出友好规则提醒并将人脸防抖优化至 2.2 秒，并显示剩余观看时长。'
                 sha256 = $hash
                 size = $package.Length
             }

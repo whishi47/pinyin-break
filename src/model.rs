@@ -231,6 +231,7 @@ pub struct Session {
     pub chapters: Vec<ChapterProgress>,
     pub active_subject: String,
     pub video_rate_percent: u32,
+    pub video_volume_percent: u32,
     days: Days,
     pub round_milliseconds: u64,
     pub practice_required: bool,

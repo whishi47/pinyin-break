@@ -48,6 +48,7 @@ struct Engine {
     saved: Instant,
     remote: sync::Remote,
     emergency: bool,
+    video_fullscreen: bool,
     failures: u32,
     retry: Instant,
 }
@@ -72,6 +73,7 @@ impl Engine {
             saved: now,
             remote: sync::Remote::new(),
             emergency: false,
+            video_fullscreen: false,
             failures: 0,
             retry: now,
         })

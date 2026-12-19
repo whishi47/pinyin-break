@@ -17,8 +17,17 @@ use windows::{
     },
     Win32::{
         Foundation::HWND,
-        Media::MediaFoundation::*,
-        System::{Com::StructuredStorage::*, WinRT::*},
+        Media::{
+            Audio::{
+                eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+                MMDeviceEnumerator,
+            },
+            MediaFoundation::*,
+        },
+        System::{
+            Com::{CoCreateInstance, StructuredStorage::*, CLSCTX_ALL},
+            WinRT::*,
+        },
     },
 };
 
@@ -135,6 +144,33 @@ impl IMFPMediaPlayerCallback_Impl for Events_Impl {
         }
     }
 }
+/// 强制解除 Windows 系统默认音频输出设备的静音，并在系统音量过低时提升至可听范围。
+pub fn ensure_system_audio_audible(min_level: f32) {
+    unsafe {
+        let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return;
+        };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return;
+        };
+        let Ok(endpoint): windows::core::Result<IAudioEndpointVolume> =
+            device.Activate(CLSCTX_ALL, None)
+        else {
+            return;
+        };
+        if endpoint.GetMute().is_ok_and(|m| m.as_bool()) {
+            let _ = endpoint.SetMute(false, std::ptr::null());
+        }
+        if let Ok(level) = endpoint.GetMasterVolumeLevelScalar() {
+            if level < min_level {
+                let _ = endpoint.SetMasterVolumeLevelScalar(min_level, std::ptr::null());
+            }
+        }
+    }
+}
+
 pub struct Video {
     pub player: IMFPMediaPlayer,
     events: mpsc::Receiver<MFP_EVENT_TYPE>,
@@ -144,7 +180,9 @@ pub struct Video {
     pub playing: bool,
     pub duration: u64,
     pub message: &'static str,
+    pub state_kind: &'static str,
     pub rate_percent: u32,
+    pub volume_percent: u32,
     ended: bool,
     resume: u64,
 }
@@ -177,13 +215,16 @@ impl Video {
             playing: false,
             duration: 0,
             message: "正在打开摄像头…",
+            state_kind: "starting",
             rate_percent: 100,
+            volume_percent: 80,
             ended: false,
             resume: position,
         })
     }
     #[cfg_attr(test, allow(dead_code))]
     pub fn start(hwnd: HWND, file: &str, position: u64) -> Result<Self> {
+        ensure_system_audio_audible(0.6);
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let video = unsafe { Self::open(hwnd, file, position, rx, stop.clone())? };
@@ -193,6 +234,23 @@ impl Video {
             }
         });
         Ok(video)
+    }
+    /// 设置播放器音量并确保非静音（10%–100%）。
+    pub fn set_volume(&mut self, percent: u32) -> Result<()> {
+        let clamped = percent.clamp(10, 100);
+        ensure_system_audio_audible(0.35);
+        unsafe {
+            let _ = self.player.SetMute(false);
+            let _ = self.player.SetVolume(clamped as f32 / 100.0);
+        }
+        self.volume_percent = clamped;
+        Ok(())
+    }
+    /// 窗口尺寸切换（如全屏/退出全屏）后通知 Media Foundation 重绘视频画面。
+    pub fn update_video(&self) {
+        unsafe {
+            let _ = self.player.UpdateVideo();
+        }
     }
     /// 仅切换播放速度，不改变播放位置。
     pub fn set_rate(&mut self, percent: u32) -> Result<()> {
@@ -206,12 +264,17 @@ impl Video {
     }
     pub fn tick(&mut self, allowed: bool, position: &mut u64) -> Result<bool> {
         for (time, sample) in self.faces.try_iter() {
-            self.seen = sample.filter(|x| *x).map(|_| time);
-            self.message = if sample.is_none() {
-                "相机不可用，请检查权限或请家长解锁"
+            if sample == Some(true) {
+                self.seen = Some(time);
+            }
+            if sample.is_none() {
+                self.seen = None;
+                self.state_kind = "camera_error";
+                self.message = "相机不可用，请检查权限或请家长解锁";
             } else {
-                "已暂停，请回到镜头前"
-            };
+                self.state_kind = "away";
+                self.message = "已暂停，请回到镜头前";
+            }
         }
         for event in self.events.try_iter() {
             match event {
@@ -223,6 +286,8 @@ impl Video {
                             / 10000;
                     ensure!(duration > 0, "无法读取视频长度");
                     self.duration = duration as u64;
+                    let _ = self.player.SetMute(false);
+                    let _ = self.player.SetVolume(self.volume_percent as f32 / 100.0);
                     if self.resume > 0 {
                         let value =
                             PROPVARIANT::from((self.resume.min(self.duration - 1) * 10000) as i64);
@@ -235,16 +300,20 @@ impl Video {
         if self.duration == 0 {
             return Ok(false);
         }
+        // 放宽人脸检测防抖至 2.2 秒，避免孩子低头、轻微侧脸或光线波动时频繁黑屏卡顿。
         let visible = allowed
             && self
                 .seen
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(950));
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(2200));
         if self.ended {
             return Ok(visible);
         }
         unsafe {
             if visible != self.playing {
                 if visible {
+                    ensure_system_audio_audible(0.35);
+                    let _ = self.player.SetMute(false);
+                    let _ = self.player.SetVolume(self.volume_percent as f32 / 100.0);
                     self.player.Play()?
                 } else {
                     self.player.Pause()?

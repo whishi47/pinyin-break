@@ -1,6 +1,6 @@
 [package]
 name = "pinyin-break-child"
-version = "3.0.3"
+version = "3.0.4"
 edition = "2021"
 
 [[bin]]
@@ -25,7 +25,7 @@ native-tls = "0.2"
 httparse = "1"
 chrono = "0.4"
 windows-sys = {version="0.61",features= ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_Ime", "Win32_System_LibraryLoader"] }
-windows = { version="0.62.2",features= ["Media_Capture_Frames", "Media_FaceAnalysis", "Media_MediaProperties", "Graphics_Imaging", "Foundation_Collections", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_WinRT", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows = { version="0.62.2",features= ["Media_Capture_Frames", "Media_FaceAnalysis", "Media_MediaProperties", "Graphics_Imaging", "Foundation_Collections", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_WinRT", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

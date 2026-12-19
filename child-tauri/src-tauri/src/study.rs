@@ -12,6 +12,7 @@ struct Display {
     screens: Vec<(i32, i32, i32, i32)>,
     masks: Vec<HWND>,
     surface: HWND,
+    fullscreen: bool,
     player: Option<media::Video>,
     last: Value,
     error: bool,
@@ -95,33 +96,75 @@ impl Display {
         }
     }
 
+    fn surface_rect(&self, fullscreen: bool) -> (i32, i32, i32, i32) {
+        let (x, y, width, height) = self.screens[0];
+        if fullscreen {
+            // 底部预留紧凑控制条，确保退出全屏、音量调节与家长解锁始终可见且可点击。
+            let bar = (height * 9 / 100).clamp(68, 96);
+            (x, y, width, (height - bar).max(200))
+        } else {
+            (
+                x + width / 12,
+                y + height * 14 / 100,
+                width * 5 / 6,
+                height * 66 / 100,
+            )
+        }
+    }
+
     unsafe fn playback(&mut self, e: &mut Engine, owner: HWND) -> Result<Value> {
         let s = &mut e.s;
+        let volume = if s.video_volume_percent == 0 {
+            80
+        } else {
+            s.video_volume_percent.clamp(10, 100)
+        };
         if self.player.is_none() {
-            let (x, y, width, height) = self.screens[0];
+            let (sx, sy, sw, sh) = self.surface_rect(e.video_fullscreen);
             // 独立的从属窗口避免 WebView2 的合成层覆盖原生视频。
             self.surface = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 native::wide("STATIC").as_ptr(),
                 null(),
                 WS_POPUP | SS_BLACKRECT,
-                x + width / 12,
-                y + height * 15 / 100,
-                width * 5 / 6,
-                height * 65 / 100,
+                sx,
+                sy,
+                sw,
+                sh,
                 owner,
                 null_mut(),
                 null_mut(),
                 null(),
             );
             ensure!(!self.surface.is_null(), "无法创建视频画面");
-            self.player = Some(media::Video::start(
+            self.fullscreen = e.video_fullscreen;
+            let mut player = media::Video::start(
                 windows::Win32::Foundation::HWND(self.surface),
                 &s.active_video,
                 s.video_position_milliseconds,
-            )?);
+            )?;
+            let _ = player.set_volume(volume);
+            self.player = Some(player);
+        } else if self.fullscreen != e.video_fullscreen {
+            let (sx, sy, sw, sh) = self.surface_rect(e.video_fullscreen);
+            SetWindowPos(
+                self.surface,
+                HWND_TOPMOST,
+                sx,
+                sy,
+                sw,
+                sh,
+                SWP_NOACTIVATE,
+            );
+            self.fullscreen = e.video_fullscreen;
+            if let Some(v) = &self.player {
+                v.update_video();
+            }
         }
         let v = self.player.as_mut().unwrap();
+        if volume != v.volume_percent {
+            let _ = v.set_volume(volume);
+        }
         let before = s.video_position_milliseconds;
         if v.tick(!e.emergency, &mut s.video_position_milliseconds)? {
             s.video_ended();
@@ -148,8 +191,10 @@ impl Display {
             },
         );
         Ok(
-            json!({"playing":v.playing,"message":if v.playing{"已检测到人脸"}else{v.message},
-            "duration":v.duration,"position":s.video_position_milliseconds,"rate":rate}),
+            json!({"playing":v.playing,"state":if v.playing{"playing"}else{v.state_kind},
+            "message":if v.playing{"已检测到人脸"}else{v.message},
+            "duration":v.duration,"position":s.video_position_milliseconds,"rate":rate,
+            "volume":v.volume_percent,"fullscreen":e.video_fullscreen}),
         )
     }
 }
@@ -201,6 +246,7 @@ pub(super) fn render(e: &mut Engine, app: &AppHandle) {
             if !display.active {
                 e.panel = None;
                 e.emergency = false;
+                e.video_fullscreen = false;
                 e.playing = false;
                 let _ = app.get_webview_window("main").unwrap().hide();
                 let _ = app.emit_to("main", "panel-close", ());
@@ -226,7 +272,7 @@ pub(super) fn render(e: &mut Engine, app: &AppHandle) {
                     }
                 }
                 q["video"] = video
-                    .unwrap_or_else(|| json!({"message":"视频打开失败，请家长检查文件或解锁"}));
+                    .unwrap_or_else(|| json!({"state":"error","message":"视频打开失败，请家长检查文件或解锁"}));
             }
             q["saveError"] = json!(e.saving_failed);
             if q != display.last {
@@ -235,6 +281,7 @@ pub(super) fn render(e: &mut Engine, app: &AppHandle) {
             }
         }
         if !e.s.practice_required {
+            e.video_fullscreen = false;
             display.clear();
             let _ = w.hide();
             let _ = w.emit("study", Value::Null);
@@ -251,7 +298,7 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
             return Ok(question(&e.s));
         }
         ensure!(e.s.practice_required, "本轮已完成");
-        let mut message = "";
+        let mut message = String::new();
         let mut correct = true;
         match action.as_str() {
             "emergency" => e.emergency = value.as_bool().context("状态无效")?,
@@ -260,11 +307,12 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
                 e.s.finish();
             }
             "answer" if e.s.active_lesson == "Typing" => {
-                correct = e.s.submit(value.as_str().context("请输入答案")?);
+                let raw = value.as_str().context("请输入答案")?.trim();
+                correct = e.s.submit(raw);
                 message = if correct {
-                    "答对了，继续加油！"
+                    "答对了，继续加油！".into()
                 } else {
-                    "再想一想，试一次吧"
+                    format!("「{raw}」不对哦，再想一想试一次吧")
                 };
             }
             "begin" if e.s.active_lesson == "Choice" => e.s.reading_article = false,
@@ -274,9 +322,9 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
                 use model::ChoiceOutcome::*;
                 correct = matches!(outcome, Correct | Completed);
                 message = match outcome {
-                    WrongPenaltyAdded => "累计答错 3 次，追加 1 题。错题稍后再练",
-                    WrongRequeued => "这道题稍后再练，可以回顾左侧短文",
-                    _ => "答对了！",
+                    WrongPenaltyAdded => "累计答错 3 次，追加 1 题。错题稍后再练".into(),
+                    WrongRequeued => "这道题稍后再练，可以回顾左侧短文".into(),
+                    _ => "答对了！".into(),
                 };
             }
             "rate" if e.s.active_lesson == "Video" => {
@@ -285,9 +333,18 @@ pub fn lesson(window: WebviewWindow, action: String, value: Value) -> Response {
                     .filter(|v| matches!(v, 100 | 125 | 150))
                     .context("倍速无效")? as u32;
             }
+            "volume" if e.s.active_lesson == "Video" => {
+                e.s.video_volume_percent = value
+                    .as_u64()
+                    .context("音量无效")?
+                    .clamp(10, 100) as u32;
+            }
+            "fullscreen" if e.s.active_lesson == "Video" => {
+                e.video_fullscreen = value.as_bool().context("全屏状态无效")?;
+            }
             _ => anyhow::bail!("当前任务不支持该操作"),
         }
-        if action != "emergency" {
+        if !matches!(action.as_str(), "emergency" | "fullscreen") {
             e.persist()?;
         }
         Ok(json!({"message":message,"correct":correct,"question":question(&e.s)}))
