@@ -24,6 +24,7 @@ import {
   Cloudy,
   Document,
   CircleCheck,
+  Download,
 } from '@element-plus/icons-vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -58,7 +59,8 @@ const windows = ref([]),
   resetDialog = ref(false),
   search = ref(''),
   library = ref([]),
-  update = ref(null)
+  update = ref(null),
+  availableUpdate = ref(null)
 const f = computed(() => state.value.form),
   status = computed(() => state.value.status)
 const candidates = computed(() =>
@@ -107,10 +109,19 @@ function clear() {
   pin.value = digits.value = search.value = ''
   tab.value = 0
   update.value = null
+  availableUpdate.value = null
   picking.value = false
   resetDialog.value = false
   windows.value = library.value = []
   ElMessageBox.close()
+}
+async function checkSilent() {
+  try {
+    const result = await invoke('check_update')
+    if (state.value?.form && result) availableUpdate.value = result
+  } catch {
+    // 离线或网络波动时静默忽略，不打扰家长操作
+  }
 }
 /** 设置和托盘退出共用验证窗口，授权范围以 Rust 返回的状态为准。 */
 async function auth(action) {
@@ -118,6 +129,7 @@ async function auth(action) {
     const data = await invoke('auth', { action, pin: pin.value })
     clear()
     state.value = data
+    if (data?.form) checkSilent()
   } finally {
     pin.value = ''
   }
@@ -141,16 +153,25 @@ async function pair(remove) {
   digits.value = ''
   ElMessage.success(remove ? '配对已取消' : '配对已保存')
 }
-/** 只提交可编辑字段，题库与视频来源在 Rust 草稿中核对。 */
-async function save() {
+/** 只提交可编辑字段，题库与视频来源在 Rust 草稿中核对；支持保存后留在设置页或保存并收起。 */
+async function save(closeAfter = true) {
   try {
     await formEl.value.validate()
   } catch (errors) {
     tab.value = errors.minutes ? 1 : errors.count ? 2 : 0
     return
   }
-  await settings('save', { ...f.value, videos: state.value.rows.map((v) => v.file) })
-  clear()
+  const fresh = await settings('save', {
+    ...f.value,
+    videos: state.value.rows.map((v) => v.file),
+    close: closeAfter,
+  })
+  if (closeAfter) {
+    clear()
+  } else {
+    if (fresh?.form) state.value = fresh
+    ElMessage.success('设置已保存，可继续配置其他项')
+  }
 }
 async function reset() {
   await settings('reset')
@@ -230,7 +251,10 @@ async function erase(i) {
 /** 校验码只用于显示，安装时 Rust 使用已经过指纹校验的清单。 */
 async function check(install) {
   const result = await invoke('release', { install })
-  if (state.value?.form) update.value = result
+  if (state.value?.form) {
+    update.value = result
+    availableUpdate.value = result
+  }
 }
 onMounted(async () => {
   listeners.push(
@@ -593,9 +617,21 @@ onUnmounted(() => listeners.forEach((stop) => stop()))
         <el-button link type="primary" :icon="Refresh" :disabled="busy" @click="run(() => check(false))"
           >检查更新</el-button
         >
+        <span class="tip">v{{ state.version }}</span>
+        <el-button
+          v-if="availableUpdate?.newer"
+          type="success"
+          size="small"
+          :icon="Download"
+          :loading="busy"
+          @click="run(() => check(true))"
+        >
+          立即更新 v{{ availableUpdate.version }}
+        </el-button>
         <div class="grow" />
-        <el-button :disabled="busy" @click="run(() => auth('close'))">取消</el-button
-        ><el-button type="primary" :icon="Check" :loading="busy" @click="run(save)">保存设置</el-button>
+        <el-button :disabled="busy" @click="run(() => auth('close'))">收起</el-button>
+        <el-button type="primary" plain :loading="busy" @click="run(() => save(false))">保存设置</el-button>
+        <el-button type="primary" :icon="Check" :loading="busy" @click="run(() => save(true))">保存并收起</el-button>
       </footer>
     </main>
     <el-dialog v-model="picking" title="选择正在运行的游戏" width="75%" destroy-on-close>

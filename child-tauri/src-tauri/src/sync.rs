@@ -113,7 +113,21 @@ impl Engine {
             }
         }
         if !code.is_empty() && self.remote.beat.is_none() && Instant::now() >= self.remote.next {
-            let payload = cloud::status_with_game(&self.s, self.playing, self.active_game.as_deref());
+            let open_apps: Vec<(String, String, String)> = unsafe { native::list_open_apps() }
+                .into_iter()
+                .map(|a| (a.name, a.title, a.path))
+                .collect();
+            let fg_ref = self
+                .fg_app
+                .as_ref()
+                .map(|a| (a.name.as_str(), a.title.as_str(), a.path.as_str()));
+            let payload = cloud::status_with_apps(
+                &self.s,
+                self.playing,
+                self.active_game.as_deref(),
+                fg_ref,
+                &open_apps,
+            );
             let (tx, rx) = channel();
             self.remote.beat = Some(rx);
             self.remote.next = Instant::now() + Duration::from_secs(5);

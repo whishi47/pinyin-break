@@ -38,7 +38,7 @@ try {
             $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $meta = [ordered]@{
                 version = $version
-                notes = '新增游戏结束前 2 分钟/30 秒温柔预告浮窗、视频回听 10 秒、任务完成鼓励动画与叮咚音效、暗光人脸防抖宽容度（2秒/4秒）设置及拔插耳机一键重连声音。'
+                notes = '家长后台支持实时查看孩子当前程序与运行中窗口列表并一键增删监测游戏；学习端支持后台检测新版直接显示「立即更新」按钮，以及「保存设置」后留在设置页无需重复输 PIN。'
                 sha256 = $hash
                 size = $package.Length
             }

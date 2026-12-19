@@ -508,6 +508,77 @@ pub(crate) fn folder_videos(folder: &Path) -> Result<Vec<model::UploadAsset>> {
     ensure!(!files.is_empty(), "文件夹内没有 MP4 视频");
     Ok(files)
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenAppInfo {
+    pub name: String,
+    pub title: String,
+    pub path: String,
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+/// 获取指定窗口对应的应用信息（忽略本学习端自身窗口）。
+pub(crate) unsafe fn window_app_info(hwnd: HWND) -> Option<OpenAppInfo> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 || pid == GetCurrentProcessId() {
+        return None;
+    }
+    let path = process_identity(pid).map(|(_, p)| p)?;
+    let name = Path::new(&path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if name.is_empty() || name.eq_ignore_ascii_case("PinyinBreak.exe") {
+        return None;
+    }
+    let title = truncate_chars(caption(hwnd).trim(), 80);
+    Some(OpenAppInfo {
+        name,
+        title,
+        path: truncate_chars(&path, 260),
+    })
+}
+
+/// 列出当前桌面上可见的应用程序（按程序路径去重，最多 15 项，供家长后台查看与调控）。
+pub(crate) unsafe fn list_open_apps() -> Vec<OpenAppInfo> {
+    let mut raw: Vec<(String, String)> = vec![];
+    EnumWindows(Some(collect), &mut raw as *mut _ as isize);
+    let mut out: Vec<OpenAppInfo> = Vec::new();
+    for (title, path) in raw {
+        let name = Path::new(&path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("PinyinBreak.exe")
+            || name.eq_ignore_ascii_case("TextInputHost.exe")
+            || name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+        {
+            continue;
+        }
+        if out.iter().any(|x| x.path.eq_ignore_ascii_case(&path)) {
+            continue;
+        }
+        out.push(OpenAppInfo {
+            name,
+            title: truncate_chars(title.trim(), 80),
+            path: truncate_chars(&path, 260),
+        });
+        if out.len() >= 15 {
+            break;
+        }
+    }
+    out
+}
+
 pub(crate) unsafe extern "system" fn collect(hwnd: HWND, list: isize) -> i32 {
     if IsWindowVisible(hwnd) != 0 {
         let title = caption(hwnd);

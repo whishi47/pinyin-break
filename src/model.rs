@@ -381,6 +381,67 @@ impl Session {
     pub fn record(&mut self, ms: u64) {
         self.record_at(ms, today());
     }
+    /// 添加一个监测游戏路径（用于家长远程调控子游戏进程），返回是否产生变更。
+    pub fn add_watched_game(&mut self, path: &str) -> bool {
+        let clean = path.trim();
+        let lower = clean.to_lowercase();
+        if clean.is_empty()
+            || clean.len() > 260
+            || !lower.ends_with(".exe")
+            || lower.ends_with("\\pinyinbreak.exe")
+            || lower == "pinyinbreak.exe"
+        {
+            return false;
+        }
+        let mut changed = false;
+        if self.settings.game_path.trim().is_empty() {
+            self.settings.game_path = clean.to_string();
+            changed = true;
+        } else if !self.settings.game_path.eq_ignore_ascii_case(clean)
+            && !self
+                .settings
+                .extra_games
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(clean))
+            && self.settings.extra_games.len() < 20
+        {
+            self.settings.extra_games.push(clean.to_string());
+            changed = true;
+        }
+        if !self.settings.enabled {
+            self.settings.enabled = true;
+            changed = true;
+        }
+        changed
+    }
+    /// 从监测列表移除一个游戏路径，若主目标被移除则自动将额外列表第一项补位为主目标。
+    pub fn remove_watched_game(&mut self, path: &str) -> bool {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let before_extra = self.settings.extra_games.len();
+        self.settings
+            .extra_games
+            .retain(|x| !x.eq_ignore_ascii_case(clean));
+        if self.settings.extra_games.len() != before_extra {
+            changed = true;
+        }
+        if self.settings.game_path.eq_ignore_ascii_case(clean) {
+            self.settings.game_path = if self.settings.extra_games.is_empty() {
+                String::new()
+            } else {
+                self.settings.extra_games.remove(0)
+            };
+            changed = true;
+        }
+        if self.settings.all_game_paths().is_empty() && self.settings.enabled {
+            self.settings.enabled = false;
+            changed = true;
+        }
+        changed
+    }
     /// 仅清零本轮已用游戏计时，保留今日累计时长。
     pub fn reset_round(&mut self) {
         self.round_milliseconds = 0;

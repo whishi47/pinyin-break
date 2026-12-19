@@ -384,6 +384,8 @@ pub struct Command {
     pub id: u64,
     pub action: String,
     pub expires: f64,
+    #[serde(default)]
+    pub target: String,
 }
 fn default_subject() -> String {
     "Pinyin".into()
@@ -502,6 +504,12 @@ impl Session {
                 "start" => self.start(),
                 "reset_round" => self.reset_round(),
                 "reset_today" => self.reset_today(),
+                "add_game" => {
+                    self.add_watched_game(&cmd.target);
+                }
+                "remove_game" => {
+                    self.remove_watched_game(&cmd.target);
+                }
                 _ => {}
             }
         }
@@ -513,6 +521,16 @@ pub fn status(s: &Session, playing: bool) -> Vec<u8> {
 }
 
 pub fn status_with_game(s: &Session, playing: bool, active_game: Option<&str>) -> Vec<u8> {
+    status_with_apps(s, playing, active_game, None, &[])
+}
+
+pub fn status_with_apps(
+    s: &Session,
+    playing: bool,
+    active_game: Option<&str>,
+    fg_app: Option<(&str, &str, &str)>,
+    open_apps: &[(String, String, String)],
+) -> Vec<u8> {
     let game_file = active_game
         .filter(|g| !g.trim().is_empty())
         .or_else(|| {
@@ -523,11 +541,29 @@ pub fn status_with_game(s: &Session, playing: bool, active_game: Option<&str>) -
             }
         })
         .unwrap_or("");
-    json!({"Today":s.total()/1000,"Round":s.round_milliseconds/1000,"Date":today().date_naive().to_string(),
-"Game":Path::new(game_file).file_name().unwrap_or_default().to_string_lossy(),
-"Timing":if !s.settings.enabled{"disabled"}else if playing{"playing"}else{"idle"},
-"Lesson":if s.practice_required{s.active_lesson.as_str()}else{"None"},
-"Revision":s.remote_revision,"Command":s.last_remote_command,"TimerReset":s.timer_reset_seq})
+    let watched: Vec<&str> = s.settings.all_game_paths();
+    let apps_json: Vec<serde_json::Value> = open_apps
+        .iter()
+        .take(15)
+        .map(|(name, title, path)| json!({"Name": name, "Title": title, "Path": path}))
+        .collect();
+    let (active_app, active_title, active_path) = fg_app.unwrap_or(("", "", ""));
+    json!({
+        "Today": s.total() / 1000,
+        "Round": s.round_milliseconds / 1000,
+        "Date": today().date_naive().to_string(),
+        "Game": Path::new(game_file).file_name().unwrap_or_default().to_string_lossy(),
+        "Timing": if !s.settings.enabled { "disabled" } else if playing { "playing" } else { "idle" },
+        "Lesson": if s.practice_required { s.active_lesson.as_str() } else { "None" },
+        "Revision": s.remote_revision,
+        "Command": s.last_remote_command,
+        "TimerReset": s.timer_reset_seq,
+        "ActiveApp": active_app,
+        "ActiveTitle": active_title,
+        "ActivePath": active_path,
+        "WatchedGames": watched,
+        "OpenApps": apps_json,
+    })
     .to_string()
     .into_bytes()
 }
@@ -886,7 +922,10 @@ mod tests {
     fn commands_reject_expired_and_replayed_ids() {
         let mut s = Session::default();
         let command = |id, action: &str, expires| Some(Command {
-            id, action: action.to_owned(), expires
+            id,
+            action: action.to_owned(),
+            expires,
+            target: String::new(),
         });
         let future = chrono::Utc::now().timestamp() as f64 + 60.0;
         s.apply_command(command(1, "start", future));
@@ -905,30 +944,65 @@ mod tests {
         assert_eq!(report["Command"], 2);
         assert_eq!(report["Date"].as_str().unwrap().len(), 10);
         assert_eq!(report["TimerReset"], 0);
-        assert_eq!(report.as_object().unwrap().len(), 9);
+        assert_eq!(report.as_object().unwrap().len(), 14);
+
+        // Remote add_game and remove_game commands
+        s.apply_command(Some(Command {
+            id: 5,
+            action: "add_game".into(),
+            expires: future,
+            target: r"D:\QQGame\LordGame.exe".into(),
+        }));
+        assert_eq!(s.settings.game_path, r"D:\QQGame\LordGame.exe");
+        assert!(s.settings.enabled);
+        s.apply_command(Some(Command {
+            id: 6,
+            action: "add_game".into(),
+            expires: future,
+            target: r"D:\QQGame\MJ.exe".into(),
+        }));
+        assert_eq!(s.settings.extra_games, vec![r"D:\QQGame\MJ.exe"]);
+        s.apply_command(Some(Command {
+            id: 7,
+            action: "remove_game".into(),
+            expires: future,
+            target: r"D:\QQGame\LordGame.exe".into(),
+        }));
+        assert_eq!(s.settings.game_path, r"D:\QQGame\MJ.exe");
+        assert!(s.settings.extra_games.is_empty());
 
         // Remote reset_round and reset_today commands
         s.record(180_000);
         assert_eq!(s.round_milliseconds, 180_000);
         assert_eq!(s.total(), 180_000);
-        s.apply_command(command(3, "reset_round", future));
+        s.apply_command(command(8, "reset_round", future));
         assert_eq!(s.round_milliseconds, 0);
         assert_eq!(s.total(), 180_000);
         assert_eq!(s.timer_reset_seq, 0);
 
         s.record(60_000);
-        s.apply_command(command(4, "reset_today", future));
+        s.apply_command(command(9, "reset_today", future));
         assert_eq!(s.round_milliseconds, 0);
         assert_eq!(s.total(), 0);
         assert_eq!(s.timer_reset_seq, 1);
 
-        let sub_report: serde_json::Value = serde_json::from_slice(&status_with_game(
+        let open = vec![(
+            "LordGame.exe".into(),
+            "欢乐斗地主".into(),
+            r"D:\QQGame\LordGame.exe".into(),
+        )];
+        let sub_report: serde_json::Value = serde_json::from_slice(&status_with_apps(
             &s,
             true,
             Some(r"D:\QQGame\LordGame.exe"),
+            Some(("LordGame.exe", "欢乐斗地主", r"D:\QQGame\LordGame.exe")),
+            &open,
         ))
         .unwrap();
         assert_eq!(sub_report["Game"], "LordGame.exe");
+        assert_eq!(sub_report["ActiveApp"], "LordGame.exe");
+        assert_eq!(sub_report["ActiveTitle"], "欢乐斗地主");
+        assert_eq!(sub_report["OpenApps"].as_array().unwrap().len(), 1);
         assert_eq!(sub_report["TimerReset"], 1);
     }
 

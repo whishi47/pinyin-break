@@ -817,7 +817,55 @@ def test_remote_and_local_game_timer_reset(tmp_path: Path):
     assert dev_client.post(
         "/sync",
         headers={"Authorization": f"Bearer {token}"},
-        json={"Today": 15, "Round": 15, "Revision": 0, "Command": 2, "Lesson": "None", "Game": "LordGame.exe", "Timing": "playing", "TimerReset": 1},
+        json={
+            "Today": 15,
+            "Round": 15,
+            "Revision": 0,
+            "Command": 2,
+            "Lesson": "None",
+            "Game": "LordGame.exe",
+            "Timing": "playing",
+            "TimerReset": 1,
+            "ActiveApp": "LordGame.exe",
+            "ActiveTitle": "欢乐斗地主",
+            "ActivePath": r"D:\QQGame\LordGame.exe",
+            "WatchedGames": [r"D:\QQGame\QQGame.exe"],
+            "OpenApps": [
+                {"Name": "LordGame.exe", "Title": "欢乐斗地主", "Path": r"D:\QQGame\LordGame.exe"},
+                {"Name": "chrome.exe", "Title": "学习网站", "Path": r"C:\Program Files\Google\Chrome\Application\chrome.exe"},
+            ],
+        },
     ).status_code == 200
     assert admin.get(f"/api/v1/devices/{dev_id}/usage?days=1").get_json()["items"][-1]["game_seconds"] == 15
+
+    # 4. Dashboard exposes live active app, open apps, and remote add_game / remove_game commands
+    dash3 = admin.get(f"/api/v1/dashboard?device={dev_id}").get_json()
+    assert dash3["status"]["ActiveApp"] == "LordGame.exe"
+    assert dash3["status"]["ActiveTitle"] == "欢乐斗地主"
+    assert len(dash3["status"]["OpenApps"]) == 2
+    assert dash3["status"]["WatchedGames"] == [r"D:\QQGame\QQGame.exe"]
+
+    add_res = admin.post(
+        f"/api/v1/devices/{dev_id}/command",
+        json={"action": "add_game", "target": r"D:\QQGame\LordGame.exe"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert add_res.status_code == 200
+    assert add_res.get_json()["command"]["Target"] == r"D:\QQGame\LordGame.exe"
+
+    # Reject self binary as watched game
+    bad_res = admin.post(
+        f"/api/v1/devices/{dev_id}/command",
+        json={"action": "add_game", "target": r"C:\Users\kid\AppData\Local\PinyinBreak\PinyinBreak.exe"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_res.status_code == 400
+
+    rem_res = admin.post(
+        f"/api/v1/devices/{dev_id}/command",
+        json={"action": "remove_game", "target": r"D:\QQGame\QQGame.exe"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rem_res.status_code == 200 and rem_res.get_json()["command"]["Action"] == "remove_game"
+
 

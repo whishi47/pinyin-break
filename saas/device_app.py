@@ -30,7 +30,7 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
 
     @device.before_request
     def authenticate_device():
-        if request.endpoint != "device_upload" and (request.content_length or 0) > 4096:
+        if request.endpoint != "device_upload" and (request.content_length or 0) > 32768:
             abort(413)
         if request.endpoint in ("enroll", "health", "release_info", "download_setup_installer"):
             return
@@ -140,6 +140,37 @@ def create_device_app(config: Config, db: Database, storage: StorageRouter) -> F
         timing = payload.get("Timing")
         if timing in ("playing", "idle", "disabled"):
             status["Timing"] = timing
+
+        active_app = payload.get("ActiveApp")
+        if isinstance(active_app, str) and len(active_app) <= 120:
+            status["ActiveApp"] = active_app.strip()
+        active_title = payload.get("ActiveTitle")
+        if isinstance(active_title, str) and len(active_title) <= 120:
+            status["ActiveTitle"] = active_title.strip()
+        active_path = payload.get("ActivePath")
+        if isinstance(active_path, str) and len(active_path) <= 260:
+            status["ActivePath"] = active_path.strip()
+
+        watched_raw = payload.get("WatchedGames")
+        if isinstance(watched_raw, list):
+            watched_clean = []
+            for item in watched_raw[:21]:
+                if isinstance(item, str) and 0 < len(item.strip()) <= 260 and item.strip().lower().endswith(".exe"):
+                    watched_clean.append(item.strip())
+            status["WatchedGames"] = watched_clean
+
+        apps_raw = payload.get("OpenApps")
+        if isinstance(apps_raw, list):
+            apps_clean = []
+            for item in apps_raw[:15]:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("Name") or "").strip()[:120]
+                title = str(item.get("Title") or "").strip()[:120]
+                path = str(item.get("Path") or "").strip()[:260]
+                if name and path and path.lower().endswith(".exe"):
+                    apps_clean.append({"Name": name, "Title": title, "Path": path})
+            status["OpenApps"] = apps_clean
 
         client_date = payload.get("Date") if isinstance(payload.get("Date"), str) else None
         raw_reset = payload.get("TimerReset", 0)

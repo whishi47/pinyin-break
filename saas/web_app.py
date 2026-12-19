@@ -590,19 +590,23 @@ def create_web_app(config: Config, db: Database, storage: StorageRouter, cert_fi
     def api_v1_command(device_id: int):
         data = request.get_json(silent=True) or request.form
         action = data.get("action", "")
+        target = (data.get("target") or "").strip()
         try:
-            cmd = send_device_command(db, g.user["id"], device_id, action)
+            cmd = send_device_command(db, g.user["id"], device_id, action, target=target)
         except ValueError as error:
             return jsonify(ok=False, error=str(error)), 400
+        target_name = target.replace("\\", "/").split("/")[-1] if target else ""
         action_labels = {
             "start": "立即开始学习",
             "release": "结束本轮学习",
             "reset_round": "重置本轮游戏计时",
             "reset_today": "重置今日与本轮游戏计时",
+            "add_game": f"将「{target_name}」加入游戏监测",
+            "remove_game": f"将「{target_name}」移出游戏监测",
         }
         label = action_labels.get(action, action)
         log_audit(db, g.user["id"], "send_command", f"发送远程指令：{label}", device_id=device_id)
-        return jsonify(ok=True, message=f"「{label}」指令已下发，学习端两分钟内收到即执行。", command=cmd)
+        return jsonify(ok=True, message=f"「{label}」指令已下发，学习端几秒内收到即生效。", command=cmd)
 
     @app.post("/api/v1/devices/<int:device_id>/sync-pause")
     @login_required

@@ -12,6 +12,10 @@ pub(super) struct Draft {
     busy: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Form {
@@ -31,6 +35,8 @@ struct Form {
     videos: Vec<String>,
     pin: String,
     confirm: String,
+    #[serde(default = "default_true")]
+    close: bool,
 }
 
 fn duration(file: &str) -> windows::core::Result<u64> {
@@ -139,7 +145,7 @@ pub fn auth(window: WebviewWindow, action: String, pin: String) -> Response {
     .map_err(|err| err.to_string())
 }
 
-fn save(e: &mut Engine, f: Form) -> Result<()> {
+fn save(e: &mut Engine, f: Form) -> Result<bool> {
     let d = e.panel.as_ref().unwrap();
     ensure!(!d.busy, "正在处理连接或更新，请稍后保存");
     ensure!(
@@ -267,8 +273,10 @@ fn save(e: &mut Engine, f: Form) -> Result<()> {
     }
     e.s = next;
     e.remote.next = Instant::now();
-    e.panel = None;
-    Ok(())
+    if f.close {
+        e.panel = None;
+    }
+    Ok(f.close)
 }
 
 fn add(e: &mut Engine, items: Vec<UploadAsset>) -> Result<Value> {
@@ -311,8 +319,17 @@ pub fn settings(window: WebviewWindow, action: String, data: Value) -> Response 
         e.guard(&window)?;
         match action.as_str() {
             "save" => {
-                save(e, serde_json::from_value(data).context("请完整填写设置")?)?;
-                window.hide()?;
+                let saved_release = e.panel.as_ref().and_then(|d| d.release.clone());
+                let should_close = save(e, serde_json::from_value(data).context("请完整填写设置")?)?;
+                if should_close {
+                    window.hide()?;
+                } else {
+                    let fresh = view(e);
+                    if let Some(d) = e.panel.as_mut() {
+                        d.release = saved_release;
+                    }
+                    return Ok(fresh);
+                }
             }
             "defaultStorage" => {
                 e.panel.as_mut().unwrap().material_dir.clear();
@@ -520,6 +537,29 @@ pub async fn release(window: WebviewWindow, install: bool) -> Response {
         let value = json!({"newer":cloud::is_newer_version(&info.version,env!("CARGO_PKG_VERSION")),
             "version":info.version,"notes":info.notes,"sha":info.sha256,"size":info.size});
         e.panel.as_mut().unwrap().release = Some(info);
+        Ok(value)
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// 打开家长设置后后台静默检测新版本，不占用保存锁，发现新版即展示「立即更新」按钮。
+#[tauri::command]
+pub async fn check_update(window: WebviewWindow) -> Response {
+    with_engine(window.app_handle(), |e| e.guard(&window)).map_err(|err| err.to_string())?;
+    let result = tauri::async_runtime::spawn_blocking(|| cloud::check_release(cloud::SERVER)).await;
+    with_engine(window.app_handle(), |e| -> Result<Value> {
+        e.guard(&window)?;
+        let info = result??;
+        let value = json!({
+            "newer": cloud::is_newer_version(&info.version, env!("CARGO_PKG_VERSION")),
+            "version": info.version,
+            "notes": info.notes,
+            "sha": info.sha256,
+            "size": info.size,
+        });
+        if let Some(d) = e.panel.as_mut() {
+            d.release = Some(info);
+        }
         Ok(value)
     })
     .map_err(|err| err.to_string())

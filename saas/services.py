@@ -740,9 +740,27 @@ def publish_device_policy(
         return policy
 
 
-def send_device_command(db: Database, user_id: int, device_id: int, action: str) -> dict[str, Any]:
-    if action not in ("start", "release", "reset_round", "reset_today"):
+def send_device_command(
+    db: Database,
+    user_id: int,
+    device_id: int,
+    action: str,
+    target: str = "",
+) -> dict[str, Any]:
+    if action not in ("start", "release", "reset_round", "reset_today", "add_game", "remove_game"):
         raise ValueError("无效的操作指令。")
+    clean_target = (target or "").strip()
+    if action in ("add_game", "remove_game"):
+        lower_target = clean_target.lower()
+        if (
+            not clean_target
+            or len(clean_target) > 260
+            or not lower_target.endswith(".exe")
+            or any(ord(ch) < 32 for ch in clean_target)
+            or lower_target.endswith("\\pinyinbreak.exe")
+            or lower_target == "pinyinbreak.exe"
+        ):
+            raise ValueError("无效的目标游戏程序路径。")
     with db.transaction() as cur:
         dev = cur.execute(
             "SELECT * FROM devices WHERE id = %s AND user_id = %s FOR UPDATE",
@@ -751,14 +769,16 @@ def send_device_command(db: Database, user_id: int, device_id: int, action: str)
         if dev is None:
             raise ValueError("请先配对孩子电脑再发送远程指令。")
         next_seq = int(dev["command_seq"] or 0) + 1
-        cmd = {
+        cmd: dict[str, Any] = {
             "Id": next_seq,
             "Action": action,
             "Expires": datetime.now(timezone.utc).timestamp() + 120,
         }
+        if clean_target:
+            cmd["Target"] = clean_target
         cur.execute(
             "UPDATE devices SET command_json = %s, command_seq = %s WHERE id = %s",
-            (json.dumps(cmd), next_seq, device_id),
+            (json.dumps(cmd, ensure_ascii=False), next_seq, device_id),
         )
         if action in ("reset_round", "reset_today"):
             cached_status = json.loads(dev["status_json"]) if dev.get("status_json") else {}

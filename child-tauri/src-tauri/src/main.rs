@@ -42,6 +42,7 @@ struct Engine {
     saving_failed: bool,
     playing: bool,
     active_game: Option<String>,
+    fg_app: Option<native::OpenAppInfo>,
     tracker: native::GameTracker,
     dirty: bool,
     last: Instant,
@@ -73,6 +74,7 @@ impl Engine {
             saving_failed: false,
             playing: false,
             active_game: None,
+            fg_app: None,
             tracker: native::GameTracker::new(),
             dirty: false,
             last: now,
@@ -204,6 +206,7 @@ impl Engine {
             self.dirty = true;
         }
         let fg = unsafe { GetForegroundWindow() };
+        self.fg_app = unsafe { native::window_app_info(fg) };
         let matched = unsafe { self.tracker.match_foreground(fg, &self.s.settings) };
         let game = matched.is_some();
         self.playing = game && !self.s.practice_required;
@@ -284,6 +287,7 @@ fn run() -> Result<()> {
             panel::pick,
             panel::connection,
             panel::release,
+            panel::check_update,
             study::lesson
         ])
         .on_window_event(|w, event| {

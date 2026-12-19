@@ -97,6 +97,99 @@
         <el-alert v-if="dash.transferring && !dash.sync_paused" type="info" show-icon :closable="false" style="margin-bottom: 14px;"
           title="孩子电脑正在后台拉取视频素材到本地磁盘缓存；如果此时需要立刻释放带宽或优先响应远程指令，可点击下方「暂停素材同步」。" />
 
+        <!-- Real-time Active App & Remote Process Watchlist -->
+        <div v-if="dash.device_id" class="live-apps-panel">
+          <div class="live-app-header">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;">
+              <el-text type="info" size="small">孩子当前屏幕程序：</el-text>
+              <template v-if="dash.online && dash.status?.ActiveApp">
+                <strong style="font-size: 13px; color: #163b3b;">{{ dash.status.ActiveApp }}</strong>
+                <el-text v-if="dash.status.ActiveTitle" type="info" size="small" style="max-width: 240px;" truncated>
+                  （{{ dash.status.ActiveTitle }}）
+                </el-text>
+                <el-tag v-if="dash.status.Timing === 'playing'" type="success" size="small">游戏计时中</el-tag>
+                <el-tag v-else-if="isPathWatched(dash.status.ActivePath)" type="warning" size="small">已在监测列表</el-tag>
+                <el-tag v-else type="info" size="small">未监测</el-tag>
+              </template>
+              <el-text v-else type="info" size="small">{{ dash.online ? '桌面或空闲状态' : '设备离线，上线后自动显示' }}</el-text>
+            </div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+              <el-button
+                v-if="dash.online && dash.status?.ActivePath && !isPathWatched(dash.status.ActivePath)"
+                size="small"
+                type="primary"
+                plain
+                :loading="sendingCmd === 'add_game:' + dash.status.ActivePath"
+                @click="toggleWatchGame(dash.status.ActivePath, true)"
+              >
+                加入游戏监测
+              </el-button>
+              <el-button
+                v-else-if="dash.online && dash.status?.ActivePath && isPathWatched(dash.status.ActivePath)"
+                size="small"
+                type="danger"
+                plain
+                :loading="sendingCmd === 'remove_game:' + dash.status.ActivePath"
+                @click="toggleWatchGame(dash.status.ActivePath, false)"
+              >
+                移出监测
+              </el-button>
+              <el-button size="small" @click="showAppsPanel = !showAppsPanel">
+                {{ showAppsPanel ? '收起程序列表' : `调控运行程序 (${openApps.length})` }}
+              </el-button>
+            </div>
+          </div>
+
+          <div v-if="watchedGames.length" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+            <el-text type="info" size="small">已监测游戏：</el-text>
+            <el-tooltip v-for="p in watchedGames" :key="p" :content="p" placement="top">
+              <el-tag size="small" type="success" closable @close="toggleWatchGame(p, false)">
+                {{ baseExeName(p) }}
+              </el-tag>
+            </el-tooltip>
+          </div>
+
+          <div v-if="showAppsPanel" style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #dce8e6;">
+            <div v-if="!dash.online || !openApps.length" style="font-size: 13px; color: #909399;">
+              {{ dash.online ? '孩子电脑当前未检测到可调控的桌面窗口（请确认学习端已升级到 v3.0.6+）。' : '设备当前离线。' }}
+            </div>
+            <div v-else style="display: flex; flex-direction: column; gap: 6px;">
+              <div v-for="app in openApps" :key="app.Path" class="open-app-row">
+                <div style="min-width: 0; flex: 1;">
+                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <strong style="font-size: 13px;">{{ app.Name }}</strong>
+                    <el-tag v-if="isPathWatched(app.Path)" size="small" type="success">已监测</el-tag>
+                    <el-tag v-if="dash.status?.ActivePath && app.Path.toLowerCase() === dash.status.ActivePath.toLowerCase()" size="small" type="primary" effect="plain">当前前台</el-tag>
+                  </div>
+                  <div style="font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" :title="app.Title + ' · ' + app.Path">
+                    {{ app.Title || app.Path }}
+                  </div>
+                </div>
+                <el-button
+                  v-if="!isPathWatched(app.Path)"
+                  size="small"
+                  type="primary"
+                  plain
+                  :loading="sendingCmd === 'add_game:' + app.Path"
+                  @click="toggleWatchGame(app.Path, true)"
+                >
+                  加入监测
+                </el-button>
+                <el-button
+                  v-else
+                  size="small"
+                  type="danger"
+                  plain
+                  :loading="sendingCmd === 'remove_game:' + app.Path"
+                  @click="toggleWatchGame(app.Path, false)"
+                >
+                  移出监测
+                </el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div v-if="dash.device_id" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid #f0f2f5;">
           <div class="quick-actions" style="display: flex; gap: 10px; flex-wrap: wrap;">
             <el-button type="success" :loading="sendingCmd === 'start'" @click="sendCommand('start')">
@@ -368,6 +461,7 @@ const presets = ref([])
 
 const pairDialog = ref(false)
 const resetDialog = ref(false)
+const showAppsPanel = ref(false)
 const pairDeviceName = ref('孩子的电脑')
 const issuingCode = ref(false)
 const pairCode = ref('')
@@ -418,6 +512,8 @@ const subjects = computed(() => authState.meta.subjects || [
   { id: 'WorkBuddy', label: 'AI 启蒙' },
 ])
 const bankAssets = computed(() => dash.assets.filter((a) => a.kind === 'bank'))
+const watchedGames = computed(() => Array.isArray(dash.status?.WatchedGames) ? dash.status.WatchedGames : [])
+const openApps = computed(() => Array.isArray(dash.status?.OpenApps) ? dash.status.OpenApps : [])
 const needsVideo = computed(() => planForm.mode === 'Video' || (planForm.mode === 'Alternating' && planForm.tasks.includes('Video')))
 const formattedPairCode = computed(() => (pairCode.value ? `${pairCode.value.slice(0, 4)} ${pairCode.value.slice(4)}` : '•••• ••••'))
 
@@ -687,6 +783,36 @@ async function sendCommand(action) {
   }
 }
 
+function baseExeName(path) {
+  if (!path) return ''
+  return path.replace(/\\/g, '/').split('/').pop() || path
+}
+
+function isPathWatched(path) {
+  if (!path) return false
+  const target = path.toLowerCase()
+  return watchedGames.value.some((p) => p.toLowerCase() === target)
+}
+
+async function toggleWatchGame(path, add) {
+  if (!dash.device_id || !path) return
+  const action = add ? 'add_game' : 'remove_game'
+  const key = `${action}:${path}`
+  sendingCmd.value = key
+  try {
+    const res = await apiRequest(`/api/v1/devices/${dash.device_id}/command`, {
+      method: 'POST',
+      body: { action, target: path },
+    })
+    ElMessage.success(res.message)
+    await loadDashboard(false)
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    sendingCmd.value = ''
+  }
+}
+
 async function sendResetCommand(action) {
   if (!dash.device_id) return
   sendingCmd.value = action
@@ -834,5 +960,29 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: #64748b;
   white-space: nowrap;
+}
+.live-apps-panel {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fbfa;
+  border: 1px solid #e4efec;
+}
+.live-app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.open-app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #eef2f6;
 }
 </style>
